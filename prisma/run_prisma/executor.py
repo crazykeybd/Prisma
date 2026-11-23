@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
@@ -20,7 +21,12 @@ from common.results import (
     utc_now,
     write_execution_record,
 )
-from common.run_context import RunContext
+from common.run_context import (
+    RunContext,
+    normalize_path,
+    path_is_within,
+    path_key,
+)
 from common.util_prisma import (
     CONFIG_PATH,
     ROOT,
@@ -69,15 +75,37 @@ def _case_run_dir(context: RunContext, commands: list[list[str]], case_no: str):
         ).resolve()
 
 
+def _ignore_busy_directory(function, path, exc_info):
+    error = exc_info[1]
+    if function is os.rmdir and isinstance(error, PermissionError):
+        return
+    raise error.with_traceback(exc_info[2])
+
+
+def _remove_case_run_dir(target: Path) -> None:
+    for attempt in range(3):
+        try:
+            shutil.rmtree(target, onerror=_ignore_busy_directory)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
 def _reset_case_run_dir(run_dir: Path, project_root: Path) -> None:
-    cases_root = (Path(project_root).resolve() / "test_cases").resolve()
-    target = Path(run_dir).resolve()
-    if target == cases_root or cases_root not in target.parents:
+    cases_root = normalize_path(Path(project_root) / "test_cases")
+    target = normalize_path(run_dir)
+    if path_key(target) == path_key(cases_root) or not path_is_within(
+        target, cases_root
+    ):
         raise ValueError("运行目录必须是 test_cases 下的用例子目录")
     if target.exists():
         if not target.is_dir():
             raise ValueError("运行目录路径不是文件夹")
-        shutil.rmtree(target)
+        _remove_case_run_dir(target)
     target.mkdir(parents=True, exist_ok=True)
 
 
@@ -142,12 +170,50 @@ def _execute_case(
     stop_event=None,
     progress_cb=None,
     context=None,
+    *,
+    run_dir=None,
+    run_lock=None,
+):
+    case_run_dir = (
+        Path(run_dir)
+        if run_dir is not None
+        else _case_run_dir(context, commands, case_no)
+    )
+    if run_lock is None:
+        return _execute_case_locked(
+            commands,
+            case_no,
+            run_id,
+            case_run_dir,
+            stop_event,
+            progress_cb,
+            context,
+        )
+    with run_lock:
+        return _execute_case_locked(
+            commands,
+            case_no,
+            run_id,
+            case_run_dir,
+            stop_event,
+            progress_cb,
+            context,
+        )
+
+
+def _execute_case_locked(
+    commands,
+    case_no,
+    run_id,
+    run_dir,
+    stop_event,
+    progress_cb,
+    context,
 ):
     started_at = utc_now()
     started_clock = time.monotonic()
     total = len(commands)
     completed = 0
-    run_dir = _case_run_dir(context, commands, case_no)
 
     try:
         _reset_case_run_dir(run_dir, context.root if context else ROOT)
@@ -377,6 +443,9 @@ def execute_testcase(
             case_run_dirs[case_no] = _case_run_dir(
                 context, case_commands, case_no
             )
+        run_locks = {}
+        for run_dir in case_run_dirs.values():
+            run_locks.setdefault(path_key(run_dir), threading.Lock())
 
         if max_workers is None:
             configured = int(config.get("maxWorkers", 0) or 0)
@@ -393,6 +462,8 @@ def execute_testcase(
                     stop_event,
                     progress_cb,
                     context,
+                    run_dir=case_run_dirs[case_no],
+                    run_lock=run_locks[path_key(case_run_dirs[case_no])],
                 ): case_no
                 for case_no, case_commands in groups.items()
             }
