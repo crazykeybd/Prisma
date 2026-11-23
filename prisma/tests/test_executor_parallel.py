@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from common.run_context import normalize_path, path_key
 from common.util_prisma import release_log_file
@@ -125,6 +125,14 @@ class ParallelExecutorTests(unittest.TestCase):
             for index, case_no in enumerate(CASES, start=1)
         }
         write_parallel_project(self.root, run_dirs)
+        check_path = self.root / "data" / "test_check.xlsx"
+        workbook = load_workbook(check_path)
+        sheet = workbook.active
+        for row in range(2, len(CASES) + 2):
+            for column in range(2, 5):
+                sheet.cell(row, column).value = "stale"
+        workbook.save(check_path)
+        workbook.close()
         first_step_barrier = threading.Barrier(len(CASES))
         calls = Counter()
         calls_lock = threading.Lock()
@@ -157,6 +165,140 @@ class ParallelExecutorTests(unittest.TestCase):
         )
         for outcome in summary.outcomes.values():
             self.assertEqual(outcome.commands_completed, STEPS_PER_CASE)
+
+        workbook = load_workbook(
+            check_path,
+            data_only=True,
+        )
+        rows = list(workbook.active.iter_rows(values_only=True))
+        workbook.close()
+        result_rows = {str(row[0]): row[1:] for row in rows[1:]}
+        self.assertEqual(
+            result_rows,
+            {
+                case_no: (None, None, None, "通过")
+                for case_no in CASES
+            },
+        )
+
+    def test_case_without_check_is_written_as_execution_failure(self):
+        run_dirs = {
+            case_no: f"CASE-{index}"
+            for index, case_no in enumerate(CASES, start=1)
+        }
+        write_parallel_project(self.root, run_dirs)
+
+        def fake_execute(command, context=None):
+            return str(command[0]) != "TC-PAR-02"
+
+        with patch("run_prisma.executor.execute_command", side_effect=fake_execute):
+            summary = execute_testcase(
+                project_root=self.root,
+                max_workers=4,
+                return_summary=True,
+            )
+
+        self.assertFalse(summary.results["TC-PAR-02"])
+        workbook = load_workbook(
+            self.root / "data" / "test_check.xlsx",
+            data_only=True,
+        )
+        rows = list(workbook.active.iter_rows(values_only=True))
+        workbook.close()
+        result_rows = {str(row[0]): row[1:] for row in rows[1:]}
+        self.assertEqual(
+            result_rows["TC-PAR-02"],
+            (None, None, None, "执行失败"),
+        )
+        self.assertEqual(
+            result_rows["TC-PAR-01"],
+            (None, None, None, "通过"),
+        )
+
+    def test_expected_failure_status_controls_uncompared_case_conclusion(self):
+        run_dirs = {
+            case_no: f"CASE-{index}"
+            for index, case_no in enumerate(CASES, start=1)
+        }
+        write_parallel_project(self.root, run_dirs)
+        check_path = self.root / "data" / "test_check.xlsx"
+        workbook = load_workbook(check_path)
+        sheet = workbook.active
+        sheet.cell(1, 6).value = "期望状态"
+        sheet.cell(2, 6).value = "运行失败"
+        workbook.save(check_path)
+        workbook.close()
+
+        def fake_execute(command, context=None):
+            return str(command[0]) != "TC-PAR-01"
+
+        with patch("run_prisma.executor.execute_command", side_effect=fake_execute):
+            summary = execute_testcase(
+                project_root=self.root,
+                max_workers=4,
+                return_summary=True,
+            )
+
+        self.assertTrue(summary.results["TC-PAR-01"])
+        self.assertEqual(summary.exit_code, 0)
+        self.assertTrue(summary.outcomes["TC-PAR-01"].passed)
+        self.assertEqual(
+            summary.outcomes["TC-PAR-01"].expected_status,
+            "运行失败",
+        )
+        self.assertEqual(
+            summary.outcomes["TC-PAR-01"].actual_status,
+            "运行失败",
+        )
+        self.assertIsNone(summary.outcomes["TC-PAR-01"].failed_step)
+        self.assertEqual(summary.outcomes["TC-PAR-01"].failed_action, "")
+        self.assertEqual(summary.outcomes["TC-PAR-01"].error_message, "")
+        workbook = load_workbook(check_path, data_only=True)
+        rows = list(workbook.active.iter_rows(values_only=True))
+        workbook.close()
+        result_rows = {str(row[0]): row[1:] for row in rows[1:]}
+        self.assertEqual(
+            result_rows["TC-PAR-01"],
+            (None, None, None, "通过", "运行失败"),
+        )
+
+    def test_unexpected_success_is_reported_as_status_mismatch(self):
+        run_dirs = {
+            case_no: f"CASE-{index}"
+            for index, case_no in enumerate(CASES, start=1)
+        }
+        write_parallel_project(self.root, run_dirs)
+        check_path = self.root / "data" / "test_check.xlsx"
+        workbook = load_workbook(check_path)
+        sheet = workbook.active
+        sheet.cell(1, 6).value = "期望状态"
+        sheet.cell(2, 6).value = "运行失败"
+        workbook.save(check_path)
+        workbook.close()
+
+        with patch("run_prisma.executor.execute_command", return_value=True):
+            summary = execute_testcase(
+                project_root=self.root,
+                max_workers=4,
+                return_summary=True,
+            )
+
+        self.assertFalse(summary.results["TC-PAR-01"])
+        self.assertEqual(summary.exit_code, 1)
+        self.assertFalse(summary.execution_failed)
+        self.assertFalse(summary.comparison_failed)
+        outcome = summary.outcomes["TC-PAR-01"]
+        self.assertEqual(outcome.failure_type, "status")
+        self.assertEqual(outcome.expected_status, "运行失败")
+        self.assertEqual(outcome.actual_status, "运行成功")
+
+        workbook = load_workbook(check_path, data_only=True)
+        rows = list(workbook.active.iter_rows(values_only=True))
+        workbook.close()
+        self.assertEqual(
+            rows[1][1:],
+            (None, None, None, "不通过", "运行失败"),
+        )
 
     def test_shared_run_dir_is_serialized_so_no_steps_are_lost(self):
         shared_dir = "CASE-SHARED"

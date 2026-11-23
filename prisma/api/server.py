@@ -17,6 +17,31 @@ from openpyxl import Workbook, load_workbook
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ai.input_agent import (
+    AIAgentError,
+    ai_audit,
+    ai_capabilities,
+    apply_input_plan,
+    plan_input_edit,
+    preview_input_plan,
+    rollback_input_plan,
+)
+from ai.script_agent import (
+    create_script_generation,
+    plan_script_generation,
+    preview_script_generation,
+    rollback_script_generation,
+    script_audit,
+    script_capabilities,
+)
+from ai.byok import (
+    BYOKError,
+    build_test_config,
+    clear_byok,
+    get_byok_public,
+    set_byok,
+)
+from ai.provider import OpenAICompatibleProvider, ProviderError
 from common.input_deck_parser import (
     FORMAT_PROFILES,
     parse_input_file as parse_generic_input_file,
@@ -97,6 +122,14 @@ KEYWORDS = BUILTIN_KEYWORDS
 
 HEADERS = ["编号", "运行目录", "action", "object", "参数1", "参数2", "参数3", "参数4"]
 
+ALLOWED_AI_ORIGINS = frozenset({
+    "http://127.0.0.1:18081",
+    "http://localhost:18081",
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+})
+
 
 class BufferLogHandler(logging.Handler):
     def emit(self, record):
@@ -159,6 +192,26 @@ def project_relative_path(path, require_input=False, project=None) -> dict:
         "path": relative_path,
         "input_path": input_path,
     }
+
+
+def _resolve_ai_input_path(project: Project, value) -> Path:
+    candidate = _resolve_member(project, value)
+    project_root = project.root.resolve()
+    inputs_root = (project_root / "inputs").resolve()
+    try:
+        candidate = candidate.resolve()
+        candidate.relative_to(inputs_root)
+    except ValueError as exc:
+        raise AIAgentError(
+            "AI 只能修改当前项目 inputs 目录中的输入卡",
+            code="input_path_required",
+        ) from exc
+    if not candidate.is_file():
+        raise AIAgentError(
+            f"输入卡不存在: {_project_rel(project, candidate)}",
+            code="input_not_found",
+        )
+    return candidate
 
 
 def _project_payload(project: Project) -> dict:
@@ -591,12 +644,41 @@ def start_run(script, check, exe, mode, workers):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _request_path(self):
+        return urlparse(self.path).path
+
+    def _is_ai_request(self):
+        return self._request_path().startswith("/api/ai/")
+
+    def _request_origin(self):
+        return str(self.headers.get("Origin") or "").strip()
+
+    def _ai_origin_allowed(self):
+        origin = self._request_origin()
+        return not origin or origin in ALLOWED_AI_ORIGINS
+
+    def _assert_ai_origin(self):
+        if not self._is_ai_request() or self._ai_origin_allowed():
+            return True
+        self._send({
+            "ok": False,
+            "error": "请求来源不受信任",
+            "code": "origin_not_allowed",
+        }, 403)
+        return False
+
     def _send(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if self._is_ai_request():
+            origin = self._request_origin()
+            if origin and origin in ALLOWED_AI_ORIGINS:
+                self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        else:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -606,13 +688,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_OPTIONS(self):
+        if not self._assert_ai_origin():
+            return
         self._send("ok")
 
     def do_GET(self):
+        if not self._assert_ai_origin():
+            return
         url = urlparse(self.path)
         qs = parse_qs(url.query)
         q = lambda k: qs.get(k, [""])[0]
         try:
+            if url.path == "/api/ai/settings":
+                self._send({"ok": True, "settings": get_byok_public()})
+                return
             project, root, config_path = _active_scope()
             if url.path == "/api/config":
                 cfg = read_config(config_path)
@@ -698,6 +787,18 @@ class Handler(BaseHTTPRequestHandler):
                             "execution_summary": STATE["execution_summary"]})
             elif url.path == "/api/input/formats":
                 self._send({"formats": list(FORMAT_PROFILES.values())})
+            elif url.path == "/api/ai/capabilities":
+                self._send(ai_capabilities(project))
+            elif url.path == "/api/ai/script/capabilities":
+                self._send(script_capabilities(project, SOFTWARE_LIBRARY))
+            elif url.path.startswith("/api/ai/script/audit/"):
+                session_id = url.path.rsplit("/", 1)[-1]
+                self._send(script_audit(
+                    project, session_id, SOFTWARE_LIBRARY
+                ))
+            elif url.path.startswith("/api/ai/audit/"):
+                session_id = url.path.rsplit("/", 1)[-1]
+                self._send(ai_audit(project, session_id))
             elif url.path == "/api/input/search":
                 self._send(search_generic_input_file(
                     _resolve_member(project, q("path")),
@@ -736,6 +837,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({"lines": [l for l in LOGS if l["seq"] > after]})
             else:
                 self._send({"error": "not found"}, 404)
+        except AIAgentError as exc:
+            self._send(exc.to_dict(), exc.status_code)
+        except BYOKError as exc:
+            self._send(exc.to_dict(), exc.status_code)
+        except ProviderError as exc:
+            self._send({
+                "ok": False,
+                "error": str(exc),
+                "code": "provider_connection_failed",
+            }, 502)
         except ProjectError as exc:
             self._send({"error": str(exc)}, 400)
         except Exception as exc:
@@ -754,10 +865,36 @@ class Handler(BaseHTTPRequestHandler):
             self._send({"error": str(exc)}, 400)
 
     def do_POST(self):
+        if not self._assert_ai_origin():
+            return
         path = urlparse(self.path).path
         try:
             length = int(self.headers.get("Content-Length", 0))
             data = json.loads(self.rfile.read(length) or b"{}")
+            if path == "/api/ai/settings/save":
+                settings = set_byok(
+                    base_url=data.get("base_url"),
+                    model=data.get("model"),
+                    api_key=data.get("api_key") or "",
+                    timeout_sec=data.get("timeout_sec", 60),
+                    keep_existing_key=True,
+                )
+                self._send({"ok": True, "settings": settings})
+                return
+            if path == "/api/ai/settings/test":
+                config = build_test_config(
+                    base_url=data.get("base_url"),
+                    model=data.get("model"),
+                    api_key=data.get("api_key") or "",
+                    timeout_sec=data.get("timeout_sec", 60),
+                    keep_existing_key=True,
+                )
+                result = OpenAICompatibleProvider(config).test_connection()
+                self._send({"ok": True, "test": result})
+                return
+            if path == "/api/ai/settings/clear":
+                self._send({"ok": True, "settings": clear_byok()})
+                return
             if path == "/api/projects/create":
                 _assert_project_management_available("新建")
                 project = STORE.create(
@@ -919,6 +1056,76 @@ class Handler(BaseHTTPRequestHandler):
                     require_input=bool(data.get("require_input")),
                     project=project,
                 ))
+            elif path == "/api/ai/input/plan":
+                project, _, _ = _active_scope()
+                input_path = _resolve_ai_input_path(project, data.get("path"))
+                edits = data.get("edits")
+                if edits is not None and not isinstance(edits, list):
+                    raise ProjectError("edits 必须是数组")
+                self._send(plan_input_edit(
+                    project,
+                    input_path,
+                    instruction=str(data.get("instruction") or ""),
+                    edits=edits,
+                    profile=str(data.get("format") or data.get("profile") or ""),
+                ))
+            elif path == "/api/ai/input/preview":
+                project, _, _ = _active_scope()
+                self._send(preview_input_plan(
+                    project, str(data.get("session_id") or "")
+                ))
+            elif path == "/api/ai/input/apply":
+                project, _, _ = _active_scope()
+                self._send(apply_input_plan(
+                    project,
+                    str(data.get("session_id") or ""),
+                    approved=data.get("approved") is True,
+                ))
+            elif path == "/api/ai/input/rollback":
+                project, _, _ = _active_scope()
+                self._send(rollback_input_plan(
+                    project,
+                    str(data.get("session_id") or ""),
+                    approved=data.get("approved") is True,
+                ))
+            elif path == "/api/ai/script/plan":
+                project, _, _ = _active_scope()
+                intent = data.get("intent")
+                if intent is not None and not isinstance(intent, dict):
+                    raise ProjectError("intent 必须是对象")
+                self._send(plan_script_generation(
+                    project,
+                    instruction=str(data.get("instruction") or ""),
+                    intent=intent,
+                    script_path=str(data.get("script_path") or ""),
+                    overwrite=data.get("overwrite") is True,
+                    software_key=str(data.get("software_key") or ""),
+                    input_card=str(data.get("input_card") or ""),
+                    library=SOFTWARE_LIBRARY,
+                ))
+            elif path == "/api/ai/script/preview":
+                project, _, _ = _active_scope()
+                self._send(preview_script_generation(
+                    project,
+                    str(data.get("session_id") or ""),
+                    SOFTWARE_LIBRARY,
+                ))
+            elif path == "/api/ai/script/create":
+                project, _, _ = _active_scope()
+                self._send(create_script_generation(
+                    project,
+                    str(data.get("session_id") or ""),
+                    approved=data.get("approved") is True,
+                    library=SOFTWARE_LIBRARY,
+                ))
+            elif path == "/api/ai/script/rollback":
+                project, _, _ = _active_scope()
+                self._send(rollback_script_generation(
+                    project,
+                    str(data.get("session_id") or ""),
+                    approved=data.get("approved") is True,
+                    library=SOFTWARE_LIBRARY,
+                ))
             elif path == "/api/relap/input/parse":
                 text = data.get("text")
                 if not isinstance(text, str) or not text.strip():
@@ -1020,6 +1227,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({"ok": True, "current": _project_payload(project)})
             else:
                 self._send({"error": "not found"}, 404)
+        except AIAgentError as exc:
+            self._send(exc.to_dict(), exc.status_code)
+        except BYOKError as exc:
+            self._send(exc.to_dict(), exc.status_code)
+        except ProviderError as exc:
+            self._send({
+                "ok": False,
+                "error": str(exc),
+                "code": "provider_connection_failed",
+            }, 502)
         except ProjectError as exc:
             self._send({"error": str(exc)}, 400)
         except Exception as exc:

@@ -1,0 +1,12 @@
+# Optional defaults for an enterprise or local OpenAI-compatible model.
+# Prefer configuring the connection in the AI assistant's BYOK panel.
+# This file never stores the API key. PRISMA_AI_API_KEY is a deployment
+# fallback when no process-local BYOK key has been configured.
+provider: auto
+base_url: ""
+model: ""
+api_key_env: PRISMA_AI_API_KEY
+timeout_sec: 60
+max_file_bytes: 5242880
+max_candidates: 80
+max_edits: 30

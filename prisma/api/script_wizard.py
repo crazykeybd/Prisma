@@ -253,10 +253,46 @@ def _project_inputs(project, adapter) -> list[str]:
                     names.append(entry.name)
                 else:
                     names.append(f"{entry.parent.name}/{entry.name}")
-    for name in (getattr(adapter, "input_filenames", ()) or ()):
-        if name and name not in names:
-            names.append(name)
     return names
+
+
+def _preferred_project_input(inputs: list[str], adapter) -> str:
+    """优先选择适配器声明且真实存在的输入卡，否则使用项目中的第一张卡。"""
+    if not inputs:
+        declared = _text(getattr(adapter, "input_filename", ""))
+        if declared:
+            return declared
+        for name in (getattr(adapter, "input_filenames", ()) or ()):
+            if _text(name):
+                return _text(name)
+        return "input.txt"
+
+    declared_names = [
+        _text(name)
+        for name in (
+            getattr(adapter, "input_filename", ""),
+            *(getattr(adapter, "input_filenames", ()) or ()),
+        )
+        if _text(name)
+    ]
+    for declared in declared_names:
+        declared_folded = declared.casefold()
+        exact = next(
+            (name for name in inputs if name.casefold() == declared_folded),
+            "",
+        )
+        if exact:
+            return exact
+        basename = next(
+            (
+                name for name in inputs
+                if Path(name).name.casefold() == Path(declared).name.casefold()
+            ),
+            "",
+        )
+        if basename:
+            return basename
+    return inputs[0]
 
 
 def wizard_defaults(project=None, library=None) -> dict:
@@ -285,15 +321,7 @@ def wizard_defaults(project=None, library=None) -> dict:
         })
 
     inputs = _project_inputs(project, adapter)
-    input_card = _text(getattr(adapter, "input_filename", ""))
-    if inputs and input_card not in inputs:
-        preferred = next(
-            (name for name in inputs if name.casefold() == input_card.casefold()),
-            "",
-        )
-        input_card = preferred or inputs[0]
-    if not input_card:
-        input_card = inputs[0] if inputs else "input.txt"
+    input_card = _preferred_project_input(inputs, adapter)
 
     return {
         "software_key": adapter.key,

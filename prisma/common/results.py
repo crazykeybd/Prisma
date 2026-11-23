@@ -550,6 +550,8 @@ class CaseExecution:
     passed: bool
     run_dir: str = ""
     failure_type: str = "none"
+    expected_status: str = ""
+    actual_status: str = ""
     failed_step: int | None = None
     failed_action: str = ""
     error_message: str = ""

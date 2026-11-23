@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import html
 import math
+import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 from xml.etree import ElementTree as ET
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from common.results import (
@@ -34,6 +35,38 @@ _HEADER_FONT = Font(color="FFFFFF", bold=True)
 _PASS_FILL = PatternFill("solid", fgColor="D9EAD3")
 _FAIL_FILL = PatternFill("solid", fgColor="F4CCCC")
 _ERROR_FILL = PatternFill("solid", fgColor="FCE5CD")
+_RECORD_BORDER = Border(
+    left=Side(style="thin", color="000000"),
+    right=Side(style="thin", color="000000"),
+    top=Side(style="thin", color="000000"),
+    bottom=Side(style="thin", color="000000"),
+)
+_RECORD_HEADERS = (
+    "用例编号",
+    "用例名称",
+    "测试内容描述",
+    "输入数据",
+    "测试步骤",
+    "测试类型",
+    "期望结果",
+    "实际结果",
+    "偏差",
+    "确认",
+    "执行日期",
+)
+_RECORD_WIDTHS = {
+    1: 11,
+    2: 18,
+    3: 28,
+    4: 13,
+    5: 29,
+    6: 9,
+    7: 19,
+    8: 18,
+    9: 15,
+    10: 8,
+    11: 11,
+}
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -280,6 +313,8 @@ def build_report_data(
             ),
             "passed": bool(outcome.passed),
             "failure_type": outcome.failure_type,
+            "expected_status": outcome.expected_status,
+            "actual_status": outcome.actual_status,
             "failed_step": outcome.failed_step,
             "failed_action": outcome.failed_action,
             "error_message": outcome.error_message,
@@ -602,10 +637,392 @@ def _style_sheet(sheet, widths: dict[int, int] | None = None) -> None:
         sheet.column_dimensions[get_column_letter(column)].width = width
 
 
+def _text(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _normalized_header(value) -> str:
+    return "".join(_text(value).split()).casefold()
+
+
+def _script_case_details(script_path: Path) -> dict[str, dict]:
+    """Read optional case descriptions from the executable script workbook."""
+    path = Path(script_path)
+    if not path.is_file():
+        return {}
+    workbook = None
+    try:
+        workbook = load_workbook(path, data_only=True, read_only=False)
+        sheet = next(
+            (
+                workbook[name]
+                for name in workbook.sheetnames
+                if name.casefold() == "testcase"
+            ),
+            None,
+        )
+        if sheet is None:
+            return {}
+        rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
+        for merged in sheet.merged_cells.ranges:
+            top_left = sheet.cell(merged.min_row, merged.min_col).value
+            for row in range(merged.min_row, merged.max_row + 1):
+                for column in range(merged.min_col, merged.max_col + 1):
+                    if row - 1 < len(rows) and column - 1 < len(rows[row - 1]):
+                        rows[row - 1][column - 1] = top_left
+    except (OSError, ValueError):
+        return {}
+    finally:
+        if workbook is not None:
+            workbook.close()
+    if not rows:
+        return {}
+
+    headers = {
+        _normalized_header(cell): index
+        for index, cell in enumerate(rows[0])
+        if _normalized_header(cell)
+    }
+
+    def column(*names) -> int | None:
+        return next(
+            (headers[_normalized_header(name)] for name in names
+             if _normalized_header(name) in headers),
+            None,
+        )
+
+    case_column = column("编号", "用例编号", "case_no") or 0
+    action_column = column("action", "动作") or 2
+    object_column = column("object", "对象") or 3
+    metadata_columns = {
+        "case_name": column("用例名称", "测试名称", "名称", "case_name", "name"),
+        "description": column(
+            "测试内容描述", "测试内容", "描述", "case_description", "description"
+        ),
+        "input_data": column("输入数据", "输入文件", "input_data", "input"),
+        "steps": column("测试步骤", "步骤", "steps"),
+        "test_type": column("测试类型", "类型", "test_type"),
+        "expected_status": column(
+            "期望状态", "预期状态", "期望运行状态", "expected_status"
+        ),
+    }
+
+    details: dict[str, dict] = {}
+    current_case_no = ""
+    for row in rows[1:]:
+        if not any(_text(value) for value in row):
+            continue
+        explicit_case_no = (
+            _text(row[case_column]) if case_column < len(row) else ""
+        )
+        if explicit_case_no:
+            current_case_no = explicit_case_no
+        if not current_case_no:
+            continue
+        entry = details.setdefault(
+            current_case_no,
+            {
+                "case_no": current_case_no,
+                "case_name": "",
+                "description": "",
+                "input_data": "",
+                "steps": "",
+                "test_type": "",
+                "expected_status": "",
+                "commands": [],
+            },
+        )
+        for field, index in metadata_columns.items():
+            if index is None or index >= len(row):
+                continue
+            value = _text(row[index])
+            if value and not entry[field]:
+                entry[field] = value
+        action = _text(row[action_column]) if action_column < len(row) else ""
+        target = _text(row[object_column]) if object_column < len(row) else ""
+        arguments = [
+            _text(value)
+            for value in row[object_column + 1:]
+            if _text(value)
+        ]
+        if action or target or arguments:
+            entry["commands"].append(
+                {
+                    "action": action,
+                    "object": target,
+                    "args": arguments,
+                }
+            )
+    return details
+
+
+def _case_input_data(detail: dict) -> str:
+    inputs: list[str] = []
+    for command in detail.get("commands") or []:
+        action = _text(command.get("action"))
+        args = command.get("args") or []
+        candidate = ""
+        if action == "folder_prep" and args:
+            candidate = args[0]
+        elif action == "run_software" and len(args) > 1:
+            candidate = args[1]
+        if candidate and candidate not in inputs:
+            inputs.append(candidate)
+    return "\n".join(inputs)
+
+
+def _case_steps(detail: dict) -> str:
+    steps = []
+    for index, command in enumerate(detail.get("commands") or [], start=1):
+        action = _text(command.get("action"))
+        target = _text(command.get("object"))
+        args = command.get("args") or []
+        if action == "folder_prep":
+            description = f"准备运行目录 {target}"
+            if args:
+                description += f"，复制输入文件 {args[0]}"
+        elif action == "run_software":
+            input_name = args[1] if len(args) > 1 else ""
+            output_name = args[2] if len(args) > 2 else ""
+            timeout = args[3] if len(args) > 3 else ""
+            description = f"运行 {target}"
+            if input_name:
+                description += f"，输入 {input_name}"
+            if output_name:
+                description += f"，输出 {output_name}"
+            if timeout:
+                description += f"，超时 {timeout} 秒"
+        elif action == "check_output":
+            key = args[0] if args else ""
+            expected = args[1] if len(args) > 1 else ""
+            description = f"检查 {target}"
+            if key:
+                description += f" 中的 {key}"
+            if expected:
+                description += f"，期望值 {expected}"
+        else:
+            description = " ".join(
+                item for item in (action, target, *args) if _text(item)
+            )
+        if description:
+            steps.append(f"{index}. {description}")
+    return "\n".join(steps)
+
+
+def _check_summary(case: dict, field: str, *, deviation: bool = False) -> str:
+    values = []
+    for check in case.get("checks") or []:
+        key = _text(check.get("key"))
+        value = _report_deviation(check) if deviation else check.get(field)
+        rendered = "" if value is None else str(value)
+        values.append(f"{key}={rendered}" if key else rendered)
+    return "\n".join(values)
+
+
+def _actual_run_status(case: dict) -> str:
+    recorded = _text(case.get("actual_status"))
+    if recorded:
+        return recorded
+    if case.get("status") == "skipped":
+        return "已中断"
+    if case.get("failure_type") == "comparison":
+        return "运行成功"
+    return "运行成功" if case.get("passed") else "运行失败"
+
+
+def _confirmation(case: dict) -> str:
+    if case.get("status") == "skipped":
+        return "已中断"
+    if case.get("failure_type") == "execution":
+        return "执行失败"
+    if not case.get("passed"):
+        return "不通过"
+    return "通过"
+
+
+def _execution_date(value) -> str:
+    text = _text(value)
+    if not text:
+        return ""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if moment.tzinfo is not None:
+            moment = moment.astimezone()
+        return moment.strftime("%Y.%m.%d")
+    except ValueError:
+        return text[:10].replace("-", ".")
+
+
+def _display_version(value) -> str:
+    text = _text(value)
+    if ":" in text:
+        text = text.rsplit(":", 1)[-1].strip()
+    elif "：" in text:
+        text = text.rsplit("：", 1)[-1].strip()
+    return text
+
+
+def _execution_record_rows(data: dict) -> list[list[str]]:
+    project_root = Path(_text((data.get("project") or {}).get("root")) or ".")
+    script_value = _text(data.get("script"))
+    script_path = (
+        Path(script_value)
+        if Path(script_value).is_absolute()
+        else project_root / script_value
+    )
+    try:
+        details = _script_case_details(script_path)
+    except Exception:
+        details = {}
+    software_name = _text((data.get("software") or {}).get("display_name"))
+    rows = []
+    for case in data.get("cases") or []:
+        case_no = _text(case.get("case_no"))
+        detail = details.get(case_no, {})
+        checks = case.get("checks") or []
+        expected_status = (
+            _text(case.get("expected_status"))
+            or _text(detail.get("expected_status"))
+        )
+        if checks:
+            expected = _check_summary(case, "expected_value")
+            actual = _check_summary(case, "actual_value")
+            deviation = _check_summary(case, "expected_value", deviation=True)
+        elif expected_status:
+            expected = expected_status
+            actual = _actual_run_status(case)
+            deviation = ""
+        else:
+            expected = ""
+            actual = ""
+            deviation = ""
+        description = _text(detail.get("description"))
+        if not description:
+            description = (
+                f"执行 {software_name or '被测软件'}，完成软件运行并核对 "
+                f"{len(checks)} 个输出检查项。"
+                if checks
+                else f"执行 {software_name or '被测软件'}，记录软件运行状态。"
+            )
+        run = case.get("run") or {}
+        execution = case.get("execution") or {}
+        rows.append(
+            [
+                case_no,
+                _text(detail.get("case_name")) or case_no,
+                description,
+                _text(detail.get("input_data")) or _case_input_data(detail),
+                _text(detail.get("steps")) or _case_steps(detail),
+                _text(detail.get("test_type")) or "功能性测试",
+                expected,
+                actual,
+                deviation,
+                _confirmation(case),
+                _execution_date(
+                    run.get("started_at")
+                    or execution.get("started_at")
+                    or data.get("started_at")
+                ),
+            ]
+        )
+    return rows
+
+
+def _record_row_height(values: list[str]) -> float:
+    lines = 1
+    for index, value in enumerate(values, start=1):
+        width = max(8, _RECORD_WIDTHS.get(index, 16) - 2)
+        wrapped = 0
+        for line in str(value or "").splitlines() or [""]:
+            display_width = sum(
+                2
+                if unicodedata.east_asian_width(character) in ("W", "F")
+                else 1
+                for character in line
+            )
+            wrapped += max(1, math.ceil(display_width / width))
+        lines = max(lines, wrapped)
+    return min(180.0, max(42.0, 15.0 * lines + 10.0))
+
+
+def _write_execution_record(workbook, data: dict) -> None:
+    sheet = workbook.active
+    sheet.title = "执行记录"
+    rows = _execution_record_rows(data)
+    software = data.get("software") or {}
+    sheet.cell(1, 1, "附录A")
+    sheet.cell(1, 2, "系统测试用例执行记录表")
+    sheet.merge_cells(start_row=1, start_column=2, end_row=1, end_column=11)
+    sheet.cell(2, 1, "软件名称")
+    sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=2)
+    sheet.cell(2, 3, _text(software.get("display_name")))
+    sheet.merge_cells(start_row=2, start_column=3, end_row=2, end_column=7)
+    sheet.cell(2, 8, "软件版本")
+    sheet.merge_cells(start_row=2, start_column=8, end_row=2, end_column=9)
+    sheet.cell(2, 10, _display_version(software.get("version")))
+    sheet.merge_cells(start_row=2, start_column=10, end_row=2, end_column=11)
+    for column, value in enumerate(_RECORD_HEADERS, start=1):
+        sheet.cell(3, column, value)
+    for row_index, values in enumerate(rows, start=4):
+        for column, value in enumerate(values, start=1):
+            sheet.cell(row_index, column, value)
+
+    last_row = max(3, 3 + len(rows))
+    for row in sheet.iter_rows(min_row=1, max_row=last_row, min_col=1, max_col=11):
+        for cell in row:
+            cell.border = _RECORD_BORDER
+            cell.font = Font(name="宋体", size=10)
+            cell.alignment = Alignment(
+                horizontal="center",
+                vertical="center",
+                wrap_text=True,
+            )
+    sheet["A1"].font = Font(name="宋体", size=12, bold=True)
+    sheet["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    sheet["B1"].font = Font(name="宋体", size=16, bold=True)
+    for column in (1, 8):
+        sheet.cell(2, column).font = Font(name="宋体", size=10, bold=True)
+    for column in range(1, 12):
+        sheet.cell(3, column).font = Font(name="宋体", size=10, bold=True)
+        sheet.cell(3, column).fill = PatternFill("solid", fgColor="FFFFFF")
+    for column, width in _RECORD_WIDTHS.items():
+        sheet.column_dimensions[get_column_letter(column)].width = width
+    sheet.row_dimensions[1].height = 32
+    sheet.row_dimensions[2].height = 26
+    sheet.row_dimensions[3].height = 48
+    for index, values in enumerate(rows, start=4):
+        sheet.row_dimensions[index].height = _record_row_height(values)
+        confirmation = sheet.cell(index, 10)
+        if confirmation.value == "通过":
+            confirmation.fill = _PASS_FILL
+        elif confirmation.value in ("不通过", "执行失败"):
+            confirmation.fill = _FAIL_FILL
+        elif confirmation.value == "已中断":
+            confirmation.fill = _ERROR_FILL
+
+    sheet.freeze_panes = "A4"
+    sheet.sheet_view.showGridLines = False
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.print_options.horizontalCentered = True
+    sheet.print_area = f"A1:K{last_row}"
+    sheet.print_title_rows = "1:3"
+    sheet.oddFooter.right.text = "第 &P 页 / 共 &N 页"
+    sheet.oddFooter.right.size = 9
+    sheet.oddFooter.right.font = "宋体"
+    sheet.page_margins.left = 0.3
+    sheet.page_margins.right = 0.3
+    sheet.page_margins.top = 0.5
+    sheet.page_margins.bottom = 0.5
+
+
 def write_excel(data: dict, path: Path) -> Path:
     workbook = Workbook()
-    summary = workbook.active
-    summary.title = "Summary"
+    _write_execution_record(workbook, data)
+    summary = workbook.create_sheet("Summary")
     summary.append(["项目", "值"])
     summary_rows = (
         ("run_id", data.get("run_id")),
@@ -871,7 +1288,7 @@ def write_excel(data: dict, path: Path) -> Path:
         )
     _style_sheet(trace_sheet, {1: 22, 3: 18, 10: 65, 16: 70, 17: 45})
 
-    for sheet in workbook.worksheets:
+    for sheet in workbook.worksheets[1:]:
         for row in sheet.iter_rows(min_row=2):
             status = next(
                 (
@@ -970,6 +1387,18 @@ def write_junit(data: dict, path: Path) -> Path:
                     "error",
                     {"type": "ExecutionError", "message": str(message)},
                 ).text = str(message)
+            elif case.get("failure_type") == "status":
+                suite_failures += 1
+                failures += 1
+                message = (
+                    f"expected_status={case.get('expected_status')} "
+                    f"actual_status={case.get('actual_status')}"
+                )
+                ET.SubElement(
+                    testcase,
+                    "failure",
+                    {"type": "StatusMismatch", "message": message},
+                ).text = message
             elif not check.get("passed"):
                 suite_failures += 1
                 failures += 1

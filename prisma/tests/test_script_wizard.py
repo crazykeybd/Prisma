@@ -261,6 +261,20 @@ class WizardDefaultsTests(WizardBase):
         self.assertTrue(data["input_card"])
         self.assertIsInstance(data["inputs"], list)
 
+    def test_uses_existing_project_input_instead_of_missing_adapter_default(self):
+        project = FakeProject(
+            self.base / "projects" / "nusol-custom",
+            software_key="nusolsyslmr",
+        )
+        inputs = project.root / "inputs"
+        inputs.mkdir(parents=True, exist_ok=True)
+        (inputs / "custom.i").write_text("x", encoding="utf-8")
+
+        data = wizard_defaults(project, self.library)
+
+        self.assertEqual(data["inputs"], ["custom.i"])
+        self.assertEqual(data["input_card"], "custom.i")
+
     def test_nusolsyslmr_defaults_and_generated_rows_match(self):
         project = FakeProject(
             self.base / "projects" / "nusol",

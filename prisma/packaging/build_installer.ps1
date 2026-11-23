@@ -190,7 +190,7 @@ function Build-PythonRuntime {
 function Build-Payload {
     Write-Host "Staging Prisma application files..."
     Copy-Item -LiteralPath (Join-Path $TauriRoot "target\release\Prisma.exe") -Destination $PayloadDir -Force
-    foreach ($name in @("api", "common", "gui", "keywords", "run_prisma", "software", "config", "data", "inputs", "software-library")) {
+    foreach ($name in @("ai", "api", "common", "gui", "keywords", "run_prisma", "software", "config", "data", "inputs", "software-library")) {
         $source = Join-Path $AppRoot $name
         Assert-Path $source "Application resource"
         Copy-RobocopyTree -Source $source -Destination (Join-Path $PayloadDir $name) -ExcludedDirectories @("__pycache__")

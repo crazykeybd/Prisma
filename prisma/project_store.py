@@ -197,8 +197,12 @@ def _create_starter_workbooks(
     check = Workbook()
     result_sheet = check.active
     result_sheet.title = "testcheck"
-    result_sheet.append(["编号", "期望值", "实际值", "偏差", "结论"])
-    result_sheet.append(["STARTER-001", None, None, None, None])
+    result_sheet.append(
+        ["编号", "期望值", "实际值", "偏差", "结论", "期望状态"]
+    )
+    result_sheet.append(
+        ["STARTER-001", None, None, None, None, "运行成功"]
+    )
     check.save(root / "data" / "test_check.xlsx")
     check.close()
 

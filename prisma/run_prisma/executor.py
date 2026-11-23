@@ -30,10 +30,13 @@ from common.run_context import (
 from common.util_prisma import (
     CONFIG_PATH,
     ROOT,
+    apply_expected_run_statuses,
     init_log,
+    read_expected_run_statuses,
     read_config,
     read_table,
     resolve_path,
+    sync_result_statuses,
 )
 from keywords.keyword_lib import execute_command
 from software import SoftwareLibrary, get_adapter
@@ -415,6 +418,7 @@ def execute_testcase(
     config = {}
     outcomes = {}
     case_run_dirs = {}
+    cases_with_checks = set()
     fatal_error = ""
     report_error = ""
     script_path = root / "data" / "test_data.xlsx"
@@ -443,6 +447,12 @@ def execute_testcase(
             case_run_dirs[case_no] = _case_run_dir(
                 context, case_commands, case_no
             )
+            if any(
+                len(command) > 2
+                and str(command[2]).strip() == "check_output"
+                for command in case_commands
+            ):
+                cases_with_checks.add(case_no)
         run_locks = {}
         for run_dir in case_run_dirs.values():
             run_locks.setdefault(path_key(run_dir), threading.Lock())
@@ -509,6 +519,43 @@ def execute_testcase(
     except Exception as exc:
         fatal_error = f"{type(exc).__name__}: {exc}"
         logger.exception("test run failed before completion: %s", exc)
+
+    if outcomes:
+        configured_check_file = config.get("checkConfigPath")
+        if configured_check_file:
+            try:
+                check_file = context.resolve(
+                    configured_check_file,
+                    root,
+                    label="结果文件",
+                )
+                if check_file.is_file():
+                    expected_statuses = read_expected_run_statuses(
+                        check_file,
+                        cases_with_checks=cases_with_checks,
+                        base=root,
+                    )
+                    apply_expected_run_statuses(
+                        outcomes,
+                        expected_statuses,
+                    )
+                    sync_result_statuses(
+                        check_file,
+                        outcomes,
+                        cases_with_checks=cases_with_checks,
+                        expected_statuses=expected_statuses,
+                        base=root,
+                    )
+                else:
+                    logger.warning(
+                        "result workbook does not exist: %s",
+                        check_file,
+                    )
+            except Exception as exc:
+                logger.exception(
+                    "cannot synchronize result workbook: %s",
+                    exc,
+                )
 
     results = {
         case_no: bool(outcome.passed)

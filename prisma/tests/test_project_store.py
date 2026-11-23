@@ -379,7 +379,7 @@ class ProjectStoreTests(unittest.TestCase):
         workbook.close()
         self.assertEqual(
             result_rows[0],
-            ("编号", "期望值", "实际值", "偏差", "结论"),
+            ("编号", "期望值", "实际值", "偏差", "结论", "期望状态"),
         )
         self.assertEqual(
             result_rows[1],
@@ -404,6 +404,7 @@ class ProjectStoreTests(unittest.TestCase):
                     "tempf@364010000=0"
                 ),
                 "通过",
+                "运行成功",
             ),
         )
         self.assertEqual(

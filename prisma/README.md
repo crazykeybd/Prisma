@@ -38,7 +38,7 @@ CLI 在 stdout 只输出一段 JSON 执行摘要，运行日志和报告路径�
 | 退出码 | 含义 |
 |---:|---|
 | `0` | 全部用例执行并通过 |
-| `1` | 执行完成，但至少一个结果检查不通过 |
+| `1` | 执行完成，但至少一个结果检查或期望运行状态不匹配 |
 | `2` | 步骤执行失败、运行被停止，或未能完成有效执行 |
 
 单线程对照入口仍可使用：`python -m run_prisma.executor_test`。
@@ -340,6 +340,77 @@ TC-NP-001  NP-001  run_software  solver.exe  neutron_physics  input.inp  output.
 
 解析结果会显示源行号、记录/卡号、字段、参数说明和原始行，便于定位需要修改的变量。
 
+### AI 助手：输入卡修改与剧本生成（第一阶段）
+
+AI 功能统一放在界面右侧的“AI 助手”抽屉中，不嵌入输入卡、测试剧本等原业务页面。导航栏可以直接打开助手，测试剧本页的“AI 生成剧本”按钮会打开同一抽屉并切换到剧本模式。
+
+输入卡修改支持：
+
+1. 用自然语言描述修改要求，例如 `把系统中的编号第2个改为9`，或直接使用变量定位 `把 L2:2@2 设置为 9`。
+2. 生成计划后先显示字段对照、风险等级、警告和逐行 diff，不会立即写文件。
+3. 用户批准后才执行原子写回，并在写回后重新解析文件复核目标字段。
+4. 已应用的计划可以从修改前快照回滚；生成计划后文件被外部修改时，旧计划会因哈希不一致被拒绝。
+5. 每次计划、预检、应用和回滚都会记录到项目内 `.prisma/ai/sessions/<session_id>/audit.json`。
+
+AI 只允许修改当前项目 `inputs/` 目录中的文件。模型返回的 `target` 必须来自服务端生成的候选字段列表，不能自行发明变量定位。未配置外部模型时，系统使用本地规则规划器，仍可完成常见的中文输入卡修改指令。
+
+测试剧本生成支持：
+
+1. 用自然语言指定软件、输入卡、用例数量、变量定位和每用例变量值，例如 `基于 indta.i 生成2个用例，变量 L2:2@2 的值依次为 TESTAI、TESTAJ`。
+2. 先生成 dry-run 预检计划，展示变量矩阵、结果检查、用例和步骤，不会立即创建或覆盖剧本。
+3. 用户批准后才调用现有 Excel 写入器生成剧本；同名文件默认拒绝覆盖，显式允许覆盖时会先保存快照。
+4. 已生成的剧本可以回滚到生成前状态；计划、预检、生成和回滚都会写入独立审计记录。
+5. 模型只输出结构化测试意图，服务端负责校验动作、输入卡定位、数量上限和输出路径，不允许模型生成代码或猜测期望值。
+
+AI 助手通过 BYOK 接入 OpenAI Chat Completions 兼容接口。打开右侧“AI 助手”后，在“模型连接”中填写 API 地址、模型、API 密钥和连接超时：
+
+1. “测试连接”会使用当前表单值发起一次最小请求，但不会保存配置。
+2. “保存连接”后立即生效，输入卡修改和剧本生成会切换到该模型。
+3. API 密钥只保存在后端 Python 进程内存中，不写入项目、不进入浏览器存储，也不会通过接口返回。重启后端后需要重新填写。
+4. 留空密钥再次保存时，会复用当前进程中的已有密钥，便于只修改地址、模型或超时。
+
+`config/ai.yaml` 仍可用于部署时提供默认的接口地址和模型；环境变量 `PRISMA_AI_API_KEY` 是未使用 BYOK 时的回退方式：
+
+```powershell
+Copy-Item config/ai.example.yaml config/ai.yaml
+$env:PRISMA_AI_API_KEY = "your-api-key"
+```
+
+编辑 `config/ai.yaml`：
+
+```yaml
+provider: openai_compatible
+base_url: http://127.0.0.1:8000/v1
+model: your-model-name
+api_key_env: PRISMA_AI_API_KEY
+timeout_sec: 60
+```
+
+也可以通过 `PRISMA_AI_PROVIDER`、`PRISMA_AI_BASE_URL`、`PRISMA_AI_MODEL` 和 `PRISMA_AI_CONFIG` 环境变量覆盖默认配置。YAML 和项目文件均不保存 API 密钥。
+
+第一阶段 API：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/ai/settings` | 查询进程内 BYOK 状态，不返回密钥 |
+| POST | `/api/ai/settings/save` | 保存 BYOK 地址、模型、密钥和超时 |
+| POST | `/api/ai/settings/test` | 使用表单值测试连接，不保存配置 |
+| POST | `/api/ai/settings/clear` | 清除当前进程中的 BYOK 配置 |
+| GET | `/api/ai/capabilities` | 查询当前网关、限制和功能开关 |
+| POST | `/api/ai/input/plan` | 生成修改计划并保存修改前快照 |
+| POST | `/api/ai/input/preview` | 重新执行 dry-run 并返回 diff |
+| POST | `/api/ai/input/apply` | 显式审批后写回，必须传 `approved: true` |
+| POST | `/api/ai/input/rollback` | 显式审批后从快照回滚 |
+| GET | `/api/ai/audit/<session_id>` | 读取完整计划和审计事件 |
+| GET | `/api/ai/script/capabilities` | 查询剧本生成能力、软件和输入卡选项 |
+| POST | `/api/ai/script/plan` | 解析测试意图并生成 dry-run 剧本计划 |
+| POST | `/api/ai/script/preview` | 重新预检剧本计划和输入卡变量 |
+| POST | `/api/ai/script/create` | 显式审批后生成 Excel 剧本，必须传 `approved: true` |
+| POST | `/api/ai/script/rollback` | 显式审批后恢复生成前状态 |
+| GET | `/api/ai/script/audit/<session_id>` | 读取剧本生成计划和审计事件 |
+
+后续阶段将增加结果诊断、失败归因、覆盖率建议、输入卡与剧本联合修改，以及带受控工具权限的多步骤 Agent。期望值仍只允许来自已批准基线、明确文档数据或专家确认，不能由模型猜测。
+
 ### 剧本向导：5 步生成一整套用例
 
 “测试剧本”页工具栏的 **＋ 新建剧本** 打开向导，适合新项目从零开始建剧本，不必逐格填写：
@@ -461,7 +532,9 @@ TC-RELAP-MINI   RELAP-MINI-001  folder_prep   运行目录     relap5\mini.i   r
 - `run_relap5` 会以 `relap5.exe -i indta -o outdta` 方式运行（输入自动暂存为 indta，物性文件 tpf* 自动拷入运行目录，运行前自动删除旧 outdta/rstplt——该 exe 拒绝覆盖已有 outdta）；它只接受非空 PE 程序，0 字节/非 PE 占位文件不会被使用
 - 运行后自动分析 outdta：`Input processing completed successfully` 视为成功；`0********` 开头的诊断行（如 junction 高程闭合错误）会写入日志
 - `check_output` 支持 RELAP 变量写法：`p@控制体编号`、`tempf@控制体编号` 等（按 Vol.no. 表头取列，取最后一次大编辑的值），也支持带一个捕获组的正则
-- 结果表使用 `编号 / 期望值 / 实际值 / 偏差 / 结论` 列；偏差按 `实际值 - 期望值` 计算，非数值结果使用 `一致` / `不一致`
+- 结果表使用 `编号 / 期望值 / 实际值 / 偏差 / 结论 / 期望状态` 列；偏差按 `实际值 - 期望值` 计算，非数值结果使用 `一致` / `不一致`
+- 所有执行的算例都会写入结果表。未设置 `check_output` 的算例，期望值、实际值和偏差留空，只记录运行结论；`期望状态` 可填 `运行成功` 或 `运行失败`，不匹配时该算例判为不通过
+- 有 `check_output` 的算例仍以结果对比为准，`期望状态` 不参与判定；旧项目的结果表可手工增加 `期望状态` 列
 - 同一用例包含多个 `check_output` 时，期望值、实际值和偏差三列分别按 `检查键=值` 使用 `；` 汇总；只有一个检查时仍只写值
 - 运行报告 `results.xlsx` 的 `Checks` 表同样包含 `期望值 / 实际值 / 偏差` 列
 - 数值比对容差为 max(1e-6, 1e-4*|期望值|)，即常规情况下相对误差不超过 0.01%；文本去除首尾空白后必须完全一致

@@ -4,17 +4,37 @@ set -eu
 SOURCE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 VERSION="__APP_VERSION__"
 DESTINATION="${PRISMA_INSTALL_DIR:-$HOME/.local/share/Prisma}"
+SKIP_SYSTEM_DEPS=0
 
-if [ "${1:-}" = "--prefix" ]; then
-  if [ -z "${2:-}" ]; then
-    echo "Usage: ./install.sh [--prefix DIRECTORY]" >&2
-    exit 2
-  fi
-  DESTINATION=$2
-elif [ -n "${1:-}" ]; then
-  echo "Usage: ./install.sh [--prefix DIRECTORY]" >&2
-  exit 2
-fi
+usage() {
+  echo "Usage: ./install.sh [--prefix DIRECTORY] [--skip-system-deps]" >&2
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prefix)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        usage
+        exit 2
+      fi
+      DESTINATION=$2
+      shift 2
+      ;;
+    --skip-system-deps)
+      SKIP_SYSTEM_DEPS=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 2
+      ;;
+  esac
+done
 
 case "$DESTINATION" in
   /*) ;;
@@ -28,13 +48,46 @@ if [ "$DESTINATION" = "/" ] || [ "$DESTINATION" = "$HOME" ]; then
   echo "Refusing unsafe install directory: $DESTINATION" >&2
   exit 2
 fi
+if [ "$(id -u)" -eq 0 ]; then
+  echo "Run this installer as the desktop user, not as root." >&2
+  echo "The installer will use sudo only for the bundled system RPMs." >&2
+  exit 2
+fi
 if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
   echo "This package requires Linux x86_64." >&2
   exit 2
 fi
-if [ ! -x "$SOURCE_DIR/electron" ] || [ ! -x "$SOURCE_DIR/python-runtime/bin/python3" ]; then
+if [ ! -x "$SOURCE_DIR/electron" ] || \
+    [ ! -x "$SOURCE_DIR/python-runtime/bin/python3" ] || \
+    [ ! -f "$SOURCE_DIR/install-deps.sh" ] || \
+    [ ! -f "$SOURCE_DIR/rpms/manifest.json" ] || \
+    [ ! -f "$SOURCE_DIR/rpms/SHA256SUMS" ] || \
+    [ ! -f "$SOURCE_DIR/rpms/RPM-GPG-KEY-CentOS-7" ]; then
   echo "The installation package is incomplete." >&2
   exit 2
+fi
+
+if [ "$SKIP_SYSTEM_DEPS" -eq 0 ] && \
+    [ "${PRISMA_SKIP_SYSTEM_DEPS:-0}" != "1" ]; then
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "sudo is required to install the bundled CentOS 7 RPMs." >&2
+    echo "Ask an administrator to run: sudo ./install-deps.sh" >&2
+    exit 2
+  fi
+  echo "Installing the bundled CentOS 7.9 desktop runtime RPMs..."
+  sudo /bin/sh "$SOURCE_DIR/install-deps.sh"
+else
+  echo "Skipping bundled system RPM installation."
+fi
+
+if command -v ldd >/dev/null 2>&1; then
+  missing_libraries=$(ldd "$SOURCE_DIR/electron" 2>/dev/null | grep "not found" || true)
+  if [ -n "$missing_libraries" ]; then
+    echo "Electron still has unresolved shared libraries:" >&2
+    echo "$missing_libraries" >&2
+    echo "Run ./install-deps.sh as root, or install the missing CentOS 7 RPMs." >&2
+    exit 2
+  fi
 fi
 
 PARENT_DIR=$(dirname -- "$DESTINATION")
@@ -45,11 +98,21 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+copy_payload() {
+  destination=$1
+  tar \
+    --exclude="./rpms" \
+    --exclude="./install-deps.sh" \
+    -C "$SOURCE_DIR" -cf - . | tar -C "$destination" -xf -
+}
+
 if [ -d "$DESTINATION" ]; then
   # Program files are updated while user projects, data, inputs, imported
   # software, logs and custom configuration remain in place.
   mkdir -p "$STAGING"
   tar \
+    --exclude="./rpms" \
+    --exclude="./install-deps.sh" \
     --exclude="./resources/app/data" \
     --exclude="./resources/app/inputs" \
     --exclude="./resources/app/software-library" \
@@ -60,7 +123,7 @@ if [ -d "$DESTINATION" ]; then
   cp -a "$STAGING/." "$DESTINATION/"
 else
   mkdir -p "$DESTINATION"
-  cp -a "$SOURCE_DIR/." "$DESTINATION/"
+  copy_payload "$DESTINATION"
 fi
 
 mkdir -p \

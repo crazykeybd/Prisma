@@ -17,7 +17,11 @@
 # Runtime projects and logs
 /prisma/projects/
 /prisma/log/
+**/.prisma/
 *.log
+
+# Local AI endpoint configuration
+/prisma/config/ai.yaml
 
 # Legacy runtime inputs: keep text templates, exclude third-party programs
 /prisma/inputs/Almond
