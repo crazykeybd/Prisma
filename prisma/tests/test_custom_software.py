@@ -391,6 +391,10 @@ class SoftwareApiTests(unittest.TestCase):
             connection.close()
 
     def test_create_project_and_delete_flow(self):
+        status, data = self.request("GET", "/api/projects")
+        self.assertEqual(status, 200, data)
+        self.assertNotIn("__legacy__", [item["id"] for item in data["projects"]])
+
         status, data = self.request("POST", "/api/software/create", DEFINITION)
         self.assertEqual(status, 200, data)
         self.assertEqual(data["definition"]["software_key"], "my_solver")

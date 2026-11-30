@@ -312,6 +312,52 @@ def apply_expected_run_statuses(outcomes, expected_statuses):
         )
 
 
+def _prune_result_rows(ws, no_col, case_numbers):
+    """Remove stale and duplicate case rows while keeping the first match."""
+    allowed = set(case_numbers)
+    seen = set()
+    rows_to_delete = []
+    for row in range(2, ws.max_row + 1):
+        case_no = str(ws.cell(row, no_col).value or "").strip()
+        if not case_no or case_no not in allowed or case_no in seen:
+            rows_to_delete.append(row)
+            continue
+        seen.add(case_no)
+    for row in reversed(rows_to_delete):
+        ws.delete_rows(row, 1)
+    return len(rows_to_delete)
+
+
+def prune_result_workbook(check_file, case_numbers, base=None):
+    """Keep only the supplied case rows in an existing result workbook."""
+    ordered_cases = []
+    for raw_case_no in case_numbers:
+        case_no = str(raw_case_no).strip()
+        if case_no and case_no not in ordered_cases:
+            ordered_cases.append(case_no)
+    if not ordered_cases:
+        raise ValueError("case_numbers must contain at least one case")
+
+    path = resolve_path(check_file, base)
+    with CHECK_LOCK:
+        wb = load_workbook(path)
+        try:
+            ws = wb.active
+            headers = {
+                str(cell.value).strip(): cell.column
+                for cell in ws[1]
+                if cell.value is not None and str(cell.value).strip()
+            }
+            no_col = headers.get("编号")
+            if not no_col:
+                raise ValueError("check table must contain 编号 column")
+            removed = _prune_result_rows(ws, no_col, ordered_cases)
+            wb.save(path)
+        finally:
+            wb.close()
+    return removed
+
+
 def sync_result_statuses(
     check_file,
     outcomes,
@@ -325,6 +371,7 @@ def sync_result_statuses(
     Cases without ``check_output`` have no comparison values. Their
     expected/actual/deviation cells are cleared and only their run status is
     recorded. Cases with checks keep the values written by ``check_output``.
+    Rows from earlier scripts and duplicate case rows are removed.
     """
     path = resolve_path(check_file, base)
     checked_cases = {
@@ -332,6 +379,11 @@ def sync_result_statuses(
         for case_no in cases_with_checks
         if str(case_no).strip()
     }
+    outcome_by_case = {}
+    for raw_case_no, outcome in outcomes.items():
+        case_no = str(raw_case_no).strip()
+        if case_no and case_no not in outcome_by_case:
+            outcome_by_case[case_no] = outcome
     configured_statuses = {
         str(case_no).strip(): _run_status(status)
         for case_no, status in (expected_statuses or {}).items()
@@ -371,16 +423,14 @@ def sync_result_statuses(
             None,
         )
 
+        _prune_result_rows(ws, no_col, outcome_by_case)
         rows = {}
         for row in range(2, ws.max_row + 1):
             case_no = str(ws.cell(row, no_col).value or "").strip()
             if case_no and case_no not in rows:
                 rows[case_no] = row
 
-        for raw_case_no, outcome in outcomes.items():
-            case_no = str(raw_case_no).strip()
-            if not case_no:
-                continue
+        for case_no, outcome in outcome_by_case.items():
             target_row = rows.get(case_no)
             if target_row is None:
                 target_row = ws.max_row + 1

@@ -169,12 +169,16 @@
   .inp-result-meta { color:var(--dim); }
   .inp-result-value { justify-self:end; text-align:right; font-family:Consolas,"Cascadia Mono",monospace; color:#344255; white-space:normal; }
   .inp-matrix-card { margin:8px; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:#fff; }
-  .inp-matrix-head { padding:8px 10px; border-bottom:1px solid var(--line-soft); background:#f7f9fc; }
+  .inp-matrix-head { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:flex-start;
+    padding:8px 10px; border-bottom:1px solid var(--line-soft); background:#f7f9fc; }
   .inp-matrix-title { display:flex; flex-wrap:wrap; gap:3px 10px; align-items:baseline;
     color:#344255; font-size:12px; line-height:1.45; }
   .inp-matrix-title b { font-family:Consolas,"Cascadia Mono",monospace; color:var(--acc); font-weight:600; }
   .inp-matrix-meta { color:var(--dim); font-size:11px; }
-  .inp-matrix-desc { margin-top:3px; color:var(--dim); font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
+  .inp-matrix-add { flex:none; padding:4px 9px; border:1px solid var(--line); border-radius:4px;
+    background:#fff; color:var(--acc); font:inherit; font-size:11px; cursor:pointer; }
+  .inp-matrix-add:hover { background:#eef6ff; border-color:#b8cfe8; }
+  .inp-matrix-desc { flex:1 1 100%; color:var(--dim); font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
   .inp-matrix-scroll { overflow-x:auto; }
   .inp-matrix { width:max-content; min-width:100%; border-collapse:separate; border-spacing:0;
     table-layout:auto; font-size:12px; }
@@ -1856,7 +1860,8 @@ function renderProjectCatalog() {
   const host = document.getElementById("projectRows");
   const select = document.getElementById("projectSelect");
   const currentId = currentProject ? currentProject.id : "";
-  if (host) host.innerHTML = projectCatalog.map(project => {
+  const visibleProjects = projectCatalog.filter(project => !project.legacy);
+  if (host) host.innerHTML = visibleProjects.map(project => {
     const isCurrent = project.id === currentId;
     const programMissing = project.software_available && !project.software_program_ready;
     const missingRuntime = Array.isArray(project.software_missing_runtime_files)
@@ -1906,12 +1911,12 @@ function renderProjectCatalog() {
   }).join("");
 
   if (select) {
-    select.innerHTML = projectCatalog
+    select.innerHTML = visibleProjects
       .map(project => `<option value="${esc(project.id)}">${esc(project.name)} · ${esc(project.software_name)}</option>`)
       .join("");
   }
   setCurrentProject(currentProject);
-  const hasStandalone = projectCatalog.some(project => !project.legacy);
+  const hasStandalone = visibleProjects.length > 0;
   const empty = document.getElementById("projectEmpty");
   if (empty) empty.style.display = hasStandalone ? "none" : "block";
 }
@@ -2619,18 +2624,19 @@ async function loadResultsForRun(path) {
   const p = path || document.getElementById("runCheck").value.trim();
   if (!p) { warn("请先选择结果表"); return; }
   try {
-    const data = await api("/api/results?path=" + encodeURIComponent(p));
-    const normalized = data.path || p;
+    const normalized = p;
     setSelectValue(document.getElementById("runCheck"), normalized);
     const resultsInput = document.getElementById("resultsPath");
     if (resultsInput) {
       resultsInput.value = normalized;
       document.getElementById("resultsTable").dataset.loaded = "";
-      await loadResults(normalized);
+      const data = await loadResults(normalized);
+      if (data) {
+        const rows = Math.max(0, (data.rows || []).length - 1);
+        document.getElementById("runSummary").textContent = `结果表已就绪：${rows} 行`;
+      }
     }
-    const rows = Math.max(0, (data.rows || []).length - 1);
     warn("");
-    document.getElementById("runSummary").textContent = `结果表已就绪：${rows} 行`;
   } catch (e) {
     warn("加载结果表失败: " + (e && e.message ? e.message : e));
   }
@@ -4712,7 +4718,7 @@ function inpResultButtonMarkup(entry, selectedTargets) {
 }
 function inpMatrixMarkup(group, selectedTargets) {
   const rows = inpResultRows(group);
-  if (rows.length <= 1) return "";
+  if (group.entries.length <= 1) return "";
   const first = group.entries[0].result;
   const columns = Math.max(1, ...rows.map(row => row.entries.length));
   const positional = first.profile === "positional_text";
@@ -4724,6 +4730,13 @@ function inpMatrixMarkup(group, selectedTargets) {
     : `卡 ${first.card_id || "-"} · 标识 ${first.target_keyword || first.keyword || "-"}`;
   const description = first.description && first.description !== first.record_id
     ? `<div class="inp-matrix-desc">${esc(first.description)}</div>`
+    : "";
+  const wholeRowIndices = rows.length === 1
+    ? rows[0].entries.map(entry => entry.index)
+    : [];
+  const addRowButton = wholeRowIndices.length
+    ? `<button type="button" class="inp-matrix-add" data-inp-select-indices="${wholeRowIndices.join(",")}"`
+      + ` title="将本行 ${wholeRowIndices.length} 个字段全部加入修改列表">添加整行</button>`
     : "";
   const columnHeaders = Array.from(
     { length: columns },
@@ -4753,6 +4766,7 @@ function inpMatrixMarkup(group, selectedTargets) {
   return `<div class="inp-matrix-card">
     <div class="inp-matrix-head">
       <div class="inp-matrix-title"><b>${esc(identity)}</b><span class="inp-matrix-meta">${rows.length} 行 × ${columns} 列，点击单元格选择变量</span></div>
+      ${addRowButton}
       ${description}
     </div>
     <div class="inp-matrix-scroll">
@@ -5023,6 +5037,49 @@ function selectInpVariable(ci, ri, index) {
   syncInpStepInputs(ci, ri);
   refreshInpPicker(ci, ri);
 }
+function selectInpVariables(ci, ri, indexes) {
+  const results = inpPickerResults(ci, ri);
+  const row = scriptCases[ci] && scriptCases[ci].rows ? scriptCases[ci].rows[ri] : null;
+  if (!row) return;
+  const targetField = actionFields(row[1]).find(f => f.role === "target");
+  if (!targetField) return;
+  const targets = inpTargetLines(row[targetField.index]);
+  const values = inpValueLines(row[4]);
+  const selected = [];
+  (indexes || []).forEach(index => {
+    const result = results[Number(index)];
+    if (!result) return;
+    const target = String(result.target || "").trim();
+    if (!target) return;
+    if (!targets.includes(target)) {
+      targets.push(target);
+      values.push("");
+    }
+    selected.push(result);
+  });
+  if (!selected.length) return;
+  while (values.length < targets.length) values.push("");
+  row[targetField.index] = targets.join("\n");
+  row[4] = values.join("\n");
+  const state = inpPickerState[inpPickerKey(ci, ri)] || {};
+  const selectionMeta = { ...(state.selectionMeta || {}) };
+  selected.forEach(result => {
+    const target = String(result.target || "").trim();
+    selectionMeta[target] = {
+      resolved: true,
+      value: result.value == null ? "" : String(result.value),
+      description: result.description || "",
+    };
+  });
+  updateInpPickerState(ci, ri, {
+    selectionMeta,
+    resolvedSelection: "",
+    hydratingSelection: "",
+    error: "",
+  });
+  syncInpStepInputs(ci, ri);
+  refreshInpPicker(ci, ri);
+}
 function stateForSelection(ci, ri, result) {
   const target = String(result.target || "").trim();
   const state = inpPickerState[inpPickerKey(ci, ri)] || {};
@@ -5070,6 +5127,15 @@ function bindInpPicker(picker) {
   queryInput.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); runSearch(); } };
   const results = picker.querySelector(".inp-results");
   if (results) {
+    results.querySelectorAll(".inp-matrix-add").forEach(btn => {
+      btn.onclick = () => {
+        const indexes = String(btn.dataset.inpSelectIndices || "")
+          .split(",")
+          .map(value => Number(value))
+          .filter(value => Number.isInteger(value));
+        selectInpVariables(ci, ri, indexes);
+      };
+    });
     results.querySelectorAll(".inp-result, .inp-matrix-cell").forEach(btn => {
       btn.onclick = () => selectInpVariable(ci, ri, Number(btn.dataset.inpResultIndex));
     });
@@ -5584,10 +5650,19 @@ async function loadResults(path) {
   const p = path || document.getElementById("resultsPath").value.trim();
   if (!p) { warn("请先选择结果表"); return; }
   try {
-    const data = await api("/api/results?path=" + encodeURIComponent(p));
+    const scriptPath = (
+      document.getElementById("runScript").value
+      || document.getElementById("scriptPath").value
+      || ""
+    ).trim();
+    let endpoint = "/api/results?path=" + encodeURIComponent(p);
+    if (scriptPath) endpoint += "&script=" + encodeURIComponent(scriptPath);
+    const data = await api(endpoint);
     const normalized = data.path || p;
     document.getElementById("resultsPath").value = normalized;
-    document.getElementById("results-file-hint").textContent = normalized;
+    document.getElementById("results-file-hint").textContent = data.filtered
+      ? `${normalized} · 已按当前剧本 ${data.case_count} 个用例对齐`
+      : normalized;
     const rows = data.rows || [];
     const table = document.getElementById("resultsTable");
     const header = rows.length ? rows[0] : ["期望值", "实际值"];
@@ -5601,6 +5676,7 @@ async function loadResults(path) {
       `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("");
     document.getElementById("resultsTable").dataset.loaded = "1";
     warn("");
+    return data;
   } catch (e) { warn("加载结果失败: " + (e && e.message ? e.message : e)); }
 }
 

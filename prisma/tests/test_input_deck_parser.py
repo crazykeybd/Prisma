@@ -442,6 +442,79 @@ class GenericDispatcherTests(unittest.TestCase):
             self.assertEqual(result["count"], 4)
             self.assertEqual(result["results"][0]["target"], "L2:1@2")
 
+    def test_numeric_record_query_hides_record_identifier_field(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prisma-record-query-") as temp_dir:
+            deck = Path(temp_dir) / "indta.i"
+            deck.write_bytes(
+                (
+                    "=title\n"
+                    "0000100  new  stdy-st\n"
+                    "3030201   -1.0      623.09        0.0000  0.0\n"
+                    ".RELAP END CARD\n"
+                ).encode("ascii")
+            )
+
+            found = search_input_file(
+                deck, "3030201", input_format="positional_text"
+            )
+            self.assertTrue(found["ok"], found.get("error"))
+            self.assertEqual(found["count"], 4)
+            self.assertEqual(
+                [item["field"] for item in found["results"]],
+                [2, 3, 4, 5],
+            )
+            self.assertEqual(
+                [item["value"] for item in found["results"]],
+                ["-1.0", "623.09", "0.0000", "0.0"],
+            )
+
+            by_line = search_input_file(
+                deck, "L3", input_format="positional_text"
+            )
+            self.assertTrue(by_line["ok"], by_line.get("error"))
+            self.assertEqual(by_line["count"], 4)
+            self.assertEqual(
+                [item["target"] for item in by_line["results"]],
+                ["L3:2@3", "L3:3@3", "L3:4@3", "L3:5@3"],
+            )
+
+            exact = search_input_file(
+                deck, "L3:1@3", input_format="positional_text"
+            )
+            self.assertTrue(exact["ok"], exact.get("error"))
+            self.assertEqual([item["value"] for item in exact["results"]], ["3030201"])
+
+            by_value = search_input_file(
+                deck, "623.09", input_format="positional_text"
+            )
+            self.assertTrue(by_value["ok"], by_value.get("error"))
+            self.assertTrue(
+                any(item["value"] == "623.09" for item in by_value["results"])
+            )
+
+            before_entry = parse_input_file(
+                deck, input_format="positional_text"
+            )["entries"][2]
+            modified = modify_input_fields(
+                deck,
+                [
+                    ("L3:2@3", "2.5"),
+                    ("L3:3@3", "700.0"),
+                    ("L3:4@3", "0.0100"),
+                    ("L3:5@3", "1.0"),
+                ],
+                input_format="positional_text",
+            )
+            self.assertTrue(modified["ok"], modified.get("error"))
+            entry = parse_input_file(
+                deck, input_format="positional_text"
+            )["entries"][2]
+            self.assertEqual(
+                entry["fields"],
+                ["3030201", "2.5", "700.0", "0.0100", "1.0"],
+            )
+            self.assertEqual(len(entry["raw"]), len(before_entry["raw"]))
+
 
 class StructuredAndJsonInputTests(unittest.TestCase):
     def test_locust_system_file_flattens_matrix_by_physical_row(self) -> None:

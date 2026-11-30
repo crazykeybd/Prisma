@@ -7,7 +7,12 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from api.server import clear_logfile, project_relative_path, read_results
+from api.server import (
+    clear_logfile,
+    filter_results_by_script,
+    project_relative_path,
+    read_results,
+)
 from common.util_prisma import release_log_file
 from project_store import ProjectError, ProjectStore
 
@@ -47,6 +52,45 @@ class ResultTableTests(unittest.TestCase):
             ["编号", "名称", "输入", "期望值", "实际值", "偏差", "结论"],
         )
         self.assertEqual(rows[1][3:6], ["", "", ""])
+
+    def test_results_are_aligned_to_current_script_order(self):
+        rows = [
+            ["编号", "期望值", "实际值", "偏差", "结论"],
+            ["STARTER-001", "old", "old", "0", "通过"],
+            ["sys-002", "2", "2", "0", "通过"],
+            ["STARTER-002", "", "", "", "通过"],
+            ["sys-001", "1", "1", "0", "通过"],
+        ]
+
+        filtered = filter_results_by_script(
+            rows, ["sys-001", "sys-002", "sys-003"]
+        )
+
+        self.assertEqual(
+            [row[0] for row in filtered[1:]],
+            ["sys-001", "sys-002", "sys-003"],
+        )
+        self.assertEqual(filtered[3][1:], ["", "", "", "未执行"])
+
+    def test_empty_result_row_is_not_reported_as_passed(self):
+        rows = [
+            ["编号", "期望值", "实际值", "偏差", "结论"],
+            ["sys-001", "", "", "", "通过"],
+        ]
+
+        filtered = filter_results_by_script(rows, ["sys-001"])
+
+        self.assertEqual(filtered[1][4], "未执行")
+
+    def test_result_row_with_actual_status_is_not_reported_as_unexecuted(self):
+        rows = [
+            ["编号", "期望值", "实际值", "偏差", "结论", "实际状态"],
+            ["sys-001", "", "", "", "通过", "运行成功"],
+        ]
+
+        filtered = filter_results_by_script(rows, ["sys-001"])
+
+        self.assertEqual(filtered[1][4], "通过")
 
 
 class ProjectRelativePathTests(unittest.TestCase):

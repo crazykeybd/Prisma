@@ -125,6 +125,7 @@ _RELAP_TARGET_RE = re.compile(
 _RELAP_CARD_LINE_RE = re.compile(
     r"^\s*(?:\d{1,5}\s+)?\d{3,8}(?=$|\s|,|['\"A-Za-z])"
 )
+_NUMERIC_ROW_ID_RE = re.compile(r"^\s*\d{3,8}(?=\s|$)")
 _RELAP_EXTENSIONS = {".i", ".inp", ".indta", ".relap", ".r5"}
 _TEXT_EXTENSIONS = {".txt", ".dat", ".deck", ".input"}
 
@@ -239,6 +240,7 @@ def _positional_entry(
     spans: list[list[int]] | None = None,
     description: str = "",
     description_span: list[int] | None = None,
+    record_identifier_index: int | None = None,
 ) -> dict[str, Any]:
     fields = fields or []
     spans = spans or []
@@ -257,6 +259,7 @@ def _positional_entry(
         "line_no": line_no,
         "source_line_no": line_no,
         "raw": raw,
+        "line_start": line_start,
         "kind": kind,
         "card_id": "",
         "card": "",
@@ -273,6 +276,7 @@ def _positional_entry(
         "field_end": spans[-1][1] if spans else line_start + len(raw),
         "description": description,
         "description_span": description_span or [],
+        "record_identifier_index": record_identifier_index,
         "comment": "",
         "format": "positional-text",
         "external_line": None,
@@ -285,6 +289,31 @@ def _positional_entry(
         "field_targets": targets,
         "target": targets[0]["target"] if targets else "",
     }
+
+
+def _numeric_row_token_info(
+    raw: str,
+) -> list[tuple[str, int, int]]:
+    """Return all tokens from a dense numeric table row.
+
+    NUSOLSYS ``indta.i`` uses rows such as
+    ``3030201  -1.0  623.09  0.0000  0.0``.  The first token is a record
+    identifier and the remaining tokens are independent numeric fields.
+    Restrict this layout to rows whose first token is a 3-8 digit record id
+    and whose every token is numeric, so prose descriptions stay untouched.
+    """
+    if not raw.strip().startswith("*") and _NUMERIC_ROW_ID_RE.match(raw):
+        left_trim = len(raw) - len(raw.lstrip())
+        token_info = _token_spans(raw.strip())
+        if (
+            len(token_info) >= 2
+            and all(_is_number(value) for value, _, _ in token_info)
+        ):
+            return [
+                (value, left_trim + start, left_trim + end)
+                for value, start, end in token_info
+            ]
+    return []
 
 
 def _parse_positional_text(
@@ -311,12 +340,17 @@ def _parse_positional_text(
         if len(preview) < 8:
             preview.append(raw)
 
-        description_start = min(
-            POSITIONAL_TEXT_PROFILE.description_column, len(raw)
-        )
-        value_text = raw[:description_start]
+        numeric_token_info = _numeric_row_token_info(raw)
+        record_identifier_index = 0 if numeric_token_info else None
+        if numeric_token_info:
+            token_info = numeric_token_info
+            description_start = numeric_token_info[-1][2]
+        else:
+            description_start = min(
+                POSITIONAL_TEXT_PROFILE.description_column, len(raw)
+            )
+            token_info = _token_spans(raw[:description_start])
         description_raw = raw[description_start:]
-        token_info = _token_spans(value_text)
         fields = [token for token, _, _ in token_info]
         spans = [
             [line_start + start, line_start + end]
@@ -349,6 +383,7 @@ def _parse_positional_text(
             spans=spans,
             description=description,
             description_span=description_span,
+            record_identifier_index=record_identifier_index,
         )
         entries.append(entry)
         record_count += 1
@@ -547,6 +582,15 @@ def _exact_positional_field(terms: list[str]) -> int | None:
     return None
 
 
+def _record_identifier_only(terms: list[str]) -> bool:
+    """Whether the query names an input record instead of a field value."""
+    for term in terms:
+        if term.startswith("l") and term[1:].isdigit():
+            continue
+        return not _RELAP_TARGET_RE.fullmatch(term)
+    return False
+
+
 def _search_parsed(
     parsed: dict[str, Any],
     query: str,
@@ -597,6 +641,17 @@ def _search_parsed(
         indexes = list(range(len(fields))) if all_fields else [0]
         if exact_field is not None:
             indexes = [exact_field] if exact_field < len(fields) else []
+        record_identifier_index = entry.get("record_identifier_index")
+        if exact_field is None and isinstance(record_identifier_index, int):
+            indexes = [
+                index for index in indexes if index != record_identifier_index
+            ]
+        if (
+            exact_field is None
+            and _record_identifier_only(terms)
+            and str(fields[0]).strip().lower() in terms
+        ):
+            indexes = [index for index in indexes if index != 0]
         spans = entry.get("field_spans") or []
         field_lines = entry.get("field_line_nos") or []
         field_targets = entry.get("field_targets") or []
@@ -772,11 +827,14 @@ def _validate_positional_replacement(
     if index + 1 < len(spans):
         slot_end = int(spans[index + 1][0])
     else:
-        slot_end = (
-            entry.get("description_span")[0]
-            if entry.get("description_span")
-            else int(end)
-        )
+        if entry.get("description_span"):
+            slot_end = int(entry["description_span"][0])
+        elif entry.get("record_identifier_index") is not None:
+            slot_end = int(entry.get("line_start") or 0) + len(
+                entry.get("raw", "")
+            )
+        else:
+            slot_end = int(end)
     gap = text[end:slot_end]
     old_width = end - start
     new_width = len(value)

@@ -131,6 +131,8 @@ class ParallelExecutorTests(unittest.TestCase):
         for row in range(2, len(CASES) + 2):
             for column in range(2, 5):
                 sheet.cell(row, column).value = "stale"
+        sheet.append(["STARTER-001", "old", "old", "old", "通过"])
+        sheet.append(["STARTER-002", "old", "old", "old", "通过"])
         workbook.save(check_path)
         workbook.close()
         first_step_barrier = threading.Barrier(len(CASES))
@@ -172,6 +174,10 @@ class ParallelExecutorTests(unittest.TestCase):
         )
         rows = list(workbook.active.iter_rows(values_only=True))
         workbook.close()
+        self.assertEqual(
+            [str(row[0]) for row in rows[1:]],
+            list(CASES),
+        )
         result_rows = {str(row[0]): row[1:] for row in rows[1:]}
         self.assertEqual(
             result_rows,

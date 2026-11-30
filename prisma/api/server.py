@@ -114,6 +114,8 @@ RESULT_VALUE_HEADERS = {
     "实际值": ("实际值", "实际结果"),
     "偏差": ("偏差", "实际值与期望值的偏差"),
 }
+RESULT_CASE_HEADERS = ("编号", "用例编号", "用例号", "用例", "case", "case_no", "id")
+RESULT_ACTUAL_STATUS_HEADERS = ("实际状态", "实际运行状态")
 
 # 每个字段的 index 指向 read_script/save_script 返回的七个数据单元格：
 # 0=运行目录, 1=action, 2=object, 3..6=参数 1..4。
@@ -220,7 +222,11 @@ def _project_payload(project: Project) -> dict:
 
 def _projects_payload() -> dict:
     active = STORE.active()
-    projects = [STORE.legacy_project(), *STORE.projects()]
+    projects = STORE.projects()
+    if active.id != LEGACY_PROJECT_ID and not any(
+        project.id == active.id for project in projects
+    ):
+        projects.insert(0, active)
     return {
         "current": _project_payload(active),
         "projects": [
@@ -501,6 +507,85 @@ def read_results(path, display_root=None):
     return {"path": _rel(p, display_root), "rows": rows}
 
 
+def filter_results_by_script(rows, case_order):
+    """Align result rows to the current script and mark empty rows as unexecuted."""
+    if not rows:
+        rows = [["期望值", "实际值"]]
+    if not case_order:
+        return rows
+
+    header = list(rows[0])
+    case_headers = {name.lower() for name in RESULT_CASE_HEADERS}
+    case_col = next(
+        (
+            index
+            for index, value in enumerate(header)
+            if str(value).strip().lower() in case_headers
+        ),
+        None,
+    )
+    if case_col is None:
+        return rows
+
+    rows_by_case = {}
+    for row in rows[1:]:
+        values = list(row) + [""] * max(0, len(header) - len(row))
+        case_no = str(values[case_col]).strip()
+        if case_no and case_no not in rows_by_case:
+            rows_by_case[case_no] = values[:len(header)]
+
+    result_headers = {
+        alias
+        for canonical, aliases in RESULT_VALUE_HEADERS.items()
+        for alias in (canonical, *aliases)
+    } | set(RESULT_ACTUAL_STATUS_HEADERS)
+    result_columns = [
+        index
+        for index, value in enumerate(header)
+        if str(value).strip() in result_headers
+    ]
+    conclusion_col = next(
+        (
+            index
+            for index, value in enumerate(header)
+            if str(value).strip() == "结论"
+        ),
+        None,
+    )
+
+    aligned = [header]
+    for raw_case_no in case_order:
+        case_no = str(raw_case_no or "").strip()
+        if not case_no:
+            continue
+        row = rows_by_case.get(case_no)
+        if row is None:
+            row = [""] * len(header)
+            row[case_col] = case_no
+            if conclusion_col is not None:
+                row[conclusion_col] = "未执行"
+            aligned.append(row)
+            continue
+
+        has_result = any(
+            index < len(row) and str(row[index]).strip()
+            for index in result_columns
+        )
+        conclusion = (
+            str(row[conclusion_col]).strip()
+            if conclusion_col is not None and conclusion_col < len(row)
+            else ""
+        )
+        if (
+            not has_result
+            and conclusion_col is not None
+            and conclusion in {"", "通过", "待比对"}
+        ):
+            row[conclusion_col] = "未执行"
+        aligned.append(row)
+    return aligned
+
+
 def list_files(rel_path, boundary=None):
     boundary = Path(boundary or ROOT).resolve()
     base = resolve_path(rel_path or ".", boundary)
@@ -742,9 +827,30 @@ class Handler(BaseHTTPRequestHandler):
                 result_path = q("path") or str(
                     read_config(config_path).get("checkConfigPath") or ""
                 )
-                self._send(read_results(
+                payload = read_results(
                     _resolve_member(project, result_path), project.root
-                ))
+                )
+                script_path = q("script")
+                if script_path and not payload.get("error"):
+                    script_payload = read_script(
+                        _resolve_member(project, script_path), project.root
+                    )
+                    if script_payload.get("error"):
+                        raise ProjectError(
+                            "按当前剧本过滤结果失败: " + script_payload["error"]
+                        )
+                    case_order = [
+                        case.get("no")
+                        for case in script_payload.get("cases") or []
+                        if str(case.get("no") or "").strip()
+                    ]
+                    payload["rows"] = filter_results_by_script(
+                        payload.get("rows") or [], case_order
+                    )
+                    payload["script"] = script_payload.get("path") or script_path
+                    payload["case_count"] = len(case_order)
+                    payload["filtered"] = bool(case_order)
+                self._send(payload)
             elif url.path == "/api/reports":
                 try:
                     self._send({"reports": discover_reports(project.root)})
