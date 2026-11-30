@@ -30,7 +30,12 @@ fn find_prisma_root() -> Option<PathBuf> {
         if dir.join("config").join("config.yaml").exists() {
             return Some(dir);
         }
-        if dir.join("prisma").join("config").join("config.yaml").exists() {
+        if dir
+            .join("prisma")
+            .join("config")
+            .join("config.yaml")
+            .exists()
+        {
             return Some(dir.join("prisma"));
         }
         dir = dir.parent()?.to_path_buf();
@@ -67,12 +72,27 @@ fn find_python(root: &std::path::Path) -> PathBuf {
 fn spawn_backend(root: &std::path::Path, port: u16) -> Result<Child, String> {
     let server_args = |py: &PathBuf| -> Vec<String> {
         if py.file_name().map(|n| n == "py").unwrap_or(false) {
-            vec!["-3".into(), "-m".into(), "api.server".into(), "--port".into(), port.to_string()]
+            vec![
+                "-3".into(),
+                "-m".into(),
+                "api.server".into(),
+                "--port".into(),
+                port.to_string(),
+            ]
         } else {
-            vec!["-m".into(), "api.server".into(), "--port".into(), port.to_string()]
+            vec![
+                "-m".into(),
+                "api.server".into(),
+                "--port".into(),
+                port.to_string(),
+            ]
         }
     };
-    let candidates = [find_python(root), PathBuf::from("python"), PathBuf::from("py")];
+    let candidates = [
+        find_python(root),
+        PathBuf::from("python"),
+        PathBuf::from("py"),
+    ];
     let mut last_err = String::new();
     for py in candidates.iter() {
         let mut command = Command::new(py);
@@ -94,7 +114,9 @@ fn spawn_backend(root: &std::path::Path, port: u16) -> Result<Child, String> {
             .open(log_dir.join("backend.log"))
         {
             if let Ok(error_file) = file.try_clone() {
-                command.stdout(Stdio::from(file)).stderr(Stdio::from(error_file));
+                command
+                    .stdout(Stdio::from(file))
+                    .stderr(Stdio::from(error_file));
             }
         }
 
@@ -171,8 +193,7 @@ fn save_export(
     let bytes = STANDARD
         .decode(content_base64.as_bytes())
         .map_err(|error| format!("导出内容编码无效: {error}"))?;
-    std::fs::write(&path, bytes)
-        .map_err(|error| format!("写入导出文件失败: {error}"))?;
+    std::fs::write(&path, bytes).map_err(|error| format!("写入导出文件失败: {error}"))?;
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
@@ -213,6 +234,32 @@ fn open_software_library(path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("无法打开软件库文件夹: {error}"))
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path);
+    if !target.is_absolute() {
+        return Err("只能打开绝对路径".to_string());
+    }
+    if !target.exists() {
+        return Err("路径不存在，请刷新后重试".to_string());
+    }
+
+    if target.is_dir() {
+        return Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法打开文件夹: {error}"));
+    }
+
+    let selection = format!("/select,{}", target.display());
+    Command::new("explorer.exe")
+        .arg(selection)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法在资源管理器中定位文件: {error}"))
 }
 
 #[tauri::command]
@@ -294,7 +341,9 @@ fn main() {
 
     let app = tauri::Builder::default()
         .setup(move |app| {
-            let root = root_opt.clone().ok_or_else(|| "prisma root not found".to_string())?;
+            let root = root_opt
+                .clone()
+                .ok_or_else(|| "prisma root not found".to_string())?;
             debug_log(&root, "setup: begin");
             let port = TcpListener::bind("127.0.0.1:0")
                 .and_then(|l| l.local_addr())
@@ -331,6 +380,7 @@ fn main() {
             save_export,
             pick_project_manifest,
             open_software_library,
+            open_path,
             open_report,
             get_port,
             api_proxy

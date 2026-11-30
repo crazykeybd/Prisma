@@ -207,8 +207,11 @@
   .logbox { height:clamp(260px,42vh,620px); overflow:auto; background:#101820; color:#cde3f5;
     border-radius:5px; padding:12px 14px; font-family:Consolas,"Cascadia Mono",monospace;
     font-size:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
-  #page-plot { max-width:none; height:clamp(500px,calc(100vh - 182px),1100px); }
-  .plot-frame { display:block; width:100%; height:100%; border:1px solid var(--line);
+  #page-plot { max-width:none; height:clamp(500px,calc(100vh - 182px),1100px);
+    display:flex; flex-direction:column; gap:8px; }
+  .plot-toolbar { flex:0 0 auto; padding:0 2px; }
+  .plot-toolbar .hint { margin:0; }
+  .plot-frame { display:block; width:100%; height:auto; min-height:0; flex:1 1 auto; border:1px solid var(--line);
     border-radius:7px; background:#e8ece7; box-shadow:var(--shadow); }
   .relap-input-area { width:100%; min-height:168px; resize:vertical; line-height:1.55; tab-size:8; }
   .relap-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:9px; }
@@ -776,6 +779,7 @@
         </div>
         <div class="spacer"></div>
         <button onclick="refreshProjectCatalog()">刷新</button>
+        <button data-open-path-scope="projects" onclick="openFeaturePath('projects')">打开对应路径</button>
         <button id="btnOpenProject" onclick="openProject()">打开项目</button>
         <button id="btnSaveCurrentProject" onclick="openSaveProject()">保存项目</button>
         <button class="primary" id="btnNewProject" onclick="toggleCreateProject()">＋ 新建项目</button>
@@ -832,7 +836,7 @@
         </div>
         <div class="spacer"></div>
         <button onclick="refreshProjectCatalog()">刷新状态</button>
-        <button onclick="openSoftwareLibrary()">打开软件库文件夹</button>
+        <button data-open-path-scope="software" onclick="openFeaturePath('software')">打开对应路径</button>
         <button class="primary" id="btnNewSoftware" onclick="openSoftwareCreate()">＋ 新增软件</button>
       </div>
       <div class="table-panel software-library-table">
@@ -867,6 +871,7 @@
         输入卡与可执行程序拷贝、程序执行、结果提取与回填。支持生产者/消费者并行执行与模拟/真实两种运行模式。
       </div>
       <div class="toolbar">
+        <button data-open-path-scope="overview" onclick="openFeaturePath('overview')">打开对应路径</button>
         <button class="primary" onclick="switchTab('run')">▶ 前往运行测试</button>
         <button onclick="switchTab('script')">编辑测试剧本</button>
         <button onclick="switchTab('results')">查看测试结果</button>
@@ -882,6 +887,7 @@
         <h2 class="page">测试剧本</h2>
         <span class="hint" id="script-file-hint"></span>
         <div class="spacer"></div>
+        <button data-open-path-scope="script" onclick="openFeaturePath('script')">打开对应路径</button>
         <button onclick="openAIAssistant('script')">AI 生成剧本</button>
         <button class="primary" onclick="openScriptWizard()">＋ 新建剧本</button>
         <button onclick="addCase()">＋ 新增用例</button>
@@ -912,6 +918,7 @@
           <div class="hint" style="margin:3px 0 0">支持 RELAP5 卡格式、位置型输入卡、分层对象/矩阵文本和 JSON；无法识别的行会保留并标记。</div>
         </div>
         <div class="spacer"></div>
+        <button data-open-path-scope="relap" onclick="openFeaturePath('relap')">打开对应路径</button>
         <select id="relapInputFormat" aria-label="输入卡格式" onchange="if(document.getElementById('relapInputPath').value.trim()) loadRelapInput()">
           <option value="">自动识别格式</option>
           <option value="relap5">RELAP5 卡格式</option>
@@ -980,7 +987,11 @@
   <!-- ============ 运行测试 ============ -->
   <div id="page-run" class="page" style="display:none">
     <div class="panel">
-      <h2 class="page">运行配置</h2>
+      <div class="toolbar">
+        <h2 class="page">运行配置</h2>
+        <div class="spacer"></div>
+        <button data-open-path-scope="run" onclick="openFeaturePath('run')">打开对应路径</button>
+      </div>
       <div class="hint">选择测试剧本、结果表和被测程序，然后开始执行。</div>
       <div class="form-row path-row">
         <span>测试剧本(xlsx)</span>
@@ -1038,6 +1049,8 @@
       <div class="toolbar result-toolbar">
         <h2 class="page">测试结果</h2>
         <span class="hint" id="results-file-hint"></span>
+        <div class="spacer"></div>
+        <button data-open-path-scope="results" onclick="openFeaturePath('results')">打开对应路径</button>
       </div>
       <div class="path-bar">
         <span class="path-label">结果文件</span>
@@ -1061,6 +1074,7 @@
         </div>
         <div class="spacer"></div>
         <button onclick="loadCompareRuns(true)">刷新运行记录</button>
+        <button data-open-path-scope="compare" onclick="openFeaturePath('compare')">打开对应路径</button>
       </div>
       <div class="compare-config">
         <label class="compare-field">
@@ -1153,6 +1167,12 @@
 
   <!-- ============ 数据绘图 ============ -->
   <div id="page-plot" class="page" style="display:none">
+    <div class="toolbar plot-toolbar">
+      <h2 class="page">数据绘图</h2>
+      <span class="hint">绘图程序读取当前项目的运行结果和报告数据。</span>
+      <div class="spacer"></div>
+      <button data-open-path-scope="plot" onclick="openFeaturePath('plot')">打开对应路径</button>
+    </div>
     <iframe id="plotFrame" class="plot-frame" data-src="plot/index.html"
       title="Plot 数据绘图工作台"></iframe>
   </div>
@@ -1160,7 +1180,11 @@
   <!-- ============ 关键词列表 ============ -->
   <div id="page-keywords" class="page" style="display:none">
     <div class="panel">
-      <h2 class="page">关键词列表</h2>
+      <div class="toolbar">
+        <h2 class="page">关键词列表</h2>
+        <div class="spacer"></div>
+        <button data-open-path-scope="keywords" onclick="openFeaturePath('keywords')">打开对应路径</button>
+      </div>
       <div class="hint">每个关键词独立完成一项工作，关键词之间不互相调用。</div>
       <div class="hint" style="margin:12px 0 6px">软件适配器</div>
       <div style="overflow-x:auto">
@@ -1194,6 +1218,7 @@
         <div class="spacer"></div>
         <button onclick="navFiles(null)">返回根目录</button>
         <button onclick="refreshFiles()">刷新</button>
+        <button data-open-path-scope="files" onclick="openFeaturePath('files')">打开对应路径</button>
       </div>
       <div style="overflow-x:auto">
         <table class="filelist">
@@ -1212,6 +1237,7 @@
         <div class="spacer"></div>
         <label><input type="checkbox" id="logAuto" checked onchange="toggleLogAuto()"> 自动刷新</label>
         <button onclick="loadLogfile()">刷新</button>
+        <button data-open-path-scope="log" onclick="openFeaturePath('log')">打开对应路径</button>
         <button class="danger" onclick="clearLogfile()">清空</button>
       </div>
       <div class="logbox" id="logView" style="height:calc(100vh - 205px);min-height:330px;max-height:760px"></div>
@@ -1227,6 +1253,7 @@
           <div class="hint" style="margin:3px 0 0">修改后点击保存，下一次运行任务时生效。</div>
         </div>
         <div class="spacer"></div>
+        <button data-open-path-scope="config" onclick="openFeaturePath('config')">打开对应路径</button>
         <button onclick="loadConfig()">重置</button>
         <button class="primary" onclick="saveConfig()">保存配置</button>
       </div>
@@ -1724,6 +1751,94 @@ function fmtDate(value) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+const FEATURE_PATH_HINTS = {
+  projects: "当前项目根目录",
+  software: "软件库根目录",
+  overview: "当前项目根目录",
+  relap: "当前项目 inputs 目录",
+  script: "当前项目 data 目录",
+  run: "当前项目 test_cases 目录",
+  results: "当前项目 data 目录",
+  compare: "当前项目 exports/reports 目录",
+  plot: "当前项目 exports/reports 目录",
+  keywords: "当前项目根目录（keywords.json 所在位置）",
+  files: "当前文件浏览目录",
+  log: "当前项目 log 目录",
+  config: "当前项目 config.yaml",
+};
+
+function isAbsoluteLocalPath(path) {
+  return /^[a-zA-Z]:[\\/]/.test(path) || /^\\\\/.test(path);
+}
+
+function joinLocalPath(base, ...parts) {
+  if (!base) return "";
+  let result = String(base).replace(/[\\/]+$/, "");
+  const separator = result.includes("\\") ? "\\" : "/";
+  for (const part of parts) {
+    const clean = String(part ?? "").replace(/^[\\/]+|[\\/]+$/g, "");
+    if (clean) result += separator + clean;
+  }
+  return result;
+}
+
+function currentProjectRoot() {
+  if (!currentProject) return "";
+  const path = currentProject.absolute_path || currentProject.path || "";
+  return isAbsoluteLocalPath(path) ? path : "";
+}
+
+function featurePath(scope) {
+  const root = currentProjectRoot();
+  if (scope === "software") {
+    return isAbsoluteLocalPath(softwareLibraryRoot) ? softwareLibraryRoot : "";
+  }
+  if (!root) return "";
+  if (scope === "relap") return joinLocalPath(root, "inputs");
+  if (scope === "script" || scope === "results") return joinLocalPath(root, "data");
+  if (scope === "run") return joinLocalPath(root, "test_cases");
+  if (scope === "compare" || scope === "plot") {
+    return joinLocalPath(root, "exports", "reports");
+  }
+  if (scope === "files") {
+    return filePath && filePath !== "." ? joinLocalPath(root, filePath) : root;
+  }
+  if (scope === "log") return joinLocalPath(root, "log");
+  if (scope === "config") return joinLocalPath(root, "config.yaml");
+  return root;
+}
+
+function syncOpenPathButtons() {
+  document.querySelectorAll("[data-open-path-scope]").forEach(button => {
+    const scope = button.dataset.openPathScope;
+    const path = featurePath(scope);
+    button.disabled = !path;
+    button.title = path || `尚未取得${FEATURE_PATH_HINTS[scope] || "对应路径"}`;
+  });
+}
+
+async function openLocalPath(path, label) {
+  if (!hasTauri) {
+    warn("当前不是桌面模式，无法打开系统路径");
+    return;
+  }
+  if (!path) {
+    warn(`尚未取得${label || "对应路径"}`);
+    return;
+  }
+  try {
+    await invoke("open_path", { path });
+    warn("");
+  } catch (e) {
+    warn(`打开${label || "路径"}失败: ` + (e && e.message ? e.message : e));
+  }
+}
+
+async function openFeaturePath(scope) {
+  const path = featurePath(scope);
+  await openLocalPath(path, FEATURE_PATH_HINTS[scope] || "对应路径");
+}
+
 function setCurrentProject(project) {
   currentProject = project || null;
   const name = currentProject ? currentProject.name : "未选择项目";
@@ -1742,6 +1857,7 @@ function setCurrentProject(project) {
   const saveButton = document.getElementById("btnSaveCurrentProject");
   saveButton.disabled = running || !currentProject;
   saveButton.title = "";
+  syncOpenPathButtons();
   syncAIAssistantProject();
 }
 
@@ -1774,7 +1890,12 @@ function renderSoftwareCatalog() {
       const editButton = `<button data-software-key="${esc(item.key)}"
            onclick="openSoftwareEdit(this.dataset.softwareKey)"
            ${running ? "disabled" : ""}>编辑</button>`;
-      const action = `<div class="row-actions">${editButton}${importButton}${removeButton}</div>`;
+      const openButton = item.library_directory
+        ? `<button data-software-path="${esc(item.library_directory)}"
+             data-software-name="${esc(item.display_name)}"
+             onclick="openLocalPath(this.dataset.softwarePath, this.dataset.softwareName + ' 软件目录')">打开路径</button>`
+        : "";
+      const action = `<div class="row-actions">${openButton}${editButton}${importButton}${removeButton}</div>`;
       const detail = item.manifest_error
         || item.description
         || "尚未配置软件说明";
@@ -1895,6 +2016,9 @@ function renderProjectCatalog() {
       isCurrent
         ? ""
         : `<button data-project-id="${esc(project.id)}" onclick="activateProject(this.dataset.projectId)">打开</button>`,
+      `<button data-project-path="${esc(project.absolute_path || project.path)}"
+         data-project-name="${esc(project.name)}"
+         onclick="openLocalPath(this.dataset.projectPath, this.dataset.projectName + ' 项目目录')">打开路径</button>`,
       `<button data-project-id="${esc(project.id)}" onclick="openSaveProject(this.dataset.projectId)">编辑</button>`,
       isCurrent || project.legacy
         ? ""
@@ -2553,6 +2677,7 @@ function switchTab(id) {
   }
   if (id === "config") loadConfig();
   if (id === "script") { refreshScriptPicker(); ensureWizardDefaults(); }
+  syncOpenPathButtons();
 }
 
 async function projectRelativePath(path, requireInput) {
@@ -6337,6 +6462,7 @@ async function refreshFiles(path) {
     warn("");
     filePath = data.path;
     document.getElementById("filePath").textContent = "当前位置: " + data.path;
+    syncOpenPathButtons();
     const rows = [];
     if (data.parent !== null && data.parent !== undefined)
       rows.push(`<tr onclick="refreshFiles(${JSON.stringify(data.parent)})"><td class="dir">..</td><td class="center">目录</td><td></td></tr>`);
