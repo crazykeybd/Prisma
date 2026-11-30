@@ -217,6 +217,7 @@ def _execute_case_locked(
     started_clock = time.monotonic()
     total = len(commands)
     completed = 0
+    comparison_failures: list[tuple[int, str]] = []
 
     try:
         _reset_case_run_dir(run_dir, context.root if context else ROOT)
@@ -249,6 +250,8 @@ def _execute_case_locked(
 
     for index, command in enumerate(commands, start=1):
         action = str(command[2]) if len(command) > 2 else ""
+        if comparison_failures and action != "check_output":
+            break
         if stop_event is not None and stop_event.is_set():
             error_message = "用户请求停止执行"
             _write_case_execution(
@@ -297,6 +300,12 @@ def _execute_case_locked(
                     if failure_type == "comparison"
                     else "步骤执行失败"
                 )
+            if action == "check_output" and failure_type == "comparison":
+                comparison_failures.append((index, detail))
+                completed += 1
+                if progress_cb is not None:
+                    progress_cb(case_no, index, total, False)
+                continue
             _write_case_execution(
                 run_dir,
                 run_id=run_id,
@@ -329,6 +338,37 @@ def _execute_case_locked(
         completed += 1
         if progress_cb is not None:
             progress_cb(case_no, index, total, True)
+
+    if comparison_failures:
+        failed_step, detail = comparison_failures[0]
+        if len(comparison_failures) > 1:
+            detail = f"{len(comparison_failures)} 个结果检查不通过；{detail}"
+        _write_case_execution(
+            run_dir,
+            run_id=run_id,
+            case_no=case_no,
+            passed=False,
+            failure_type="comparison",
+            failed_step=failed_step,
+            failed_action="check_output",
+            error_message=detail,
+            commands_total=total,
+            commands_completed=completed,
+            stopped=False,
+            started_at=started_at,
+            started_clock=started_clock,
+        )
+        return CaseExecution(
+            case_no=case_no,
+            passed=False,
+            run_dir=str(run_dir),
+            failure_type="comparison",
+            failed_step=failed_step,
+            failed_action="check_output",
+            error_message=detail,
+            commands_total=total,
+            commands_completed=completed,
+        )
 
     _write_case_execution(
         run_dir,

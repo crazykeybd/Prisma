@@ -13,6 +13,7 @@ import yaml
 from openpyxl import Workbook, load_workbook
 
 from common.run_context import normalize_path, path_key
+from common.results import write_check_record
 from common.util_prisma import release_log_file
 from run_prisma.executor import _reset_case_run_dir, execute_testcase
 
@@ -220,6 +221,108 @@ class ParallelExecutorTests(unittest.TestCase):
             result_rows["TC-PAR-01"],
             (None, None, None, "通过"),
         )
+
+    def test_all_check_output_steps_run_after_comparison_failure(self):
+        data_dir = self.root / "data"
+        data_dir.mkdir(parents=True)
+        check_keys = [
+            "p@304010000",
+            "tempf@304010000",
+            "p@364010000",
+            "tempf@364010000",
+        ]
+
+        script = data_dir / "test_data.xlsx"
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "testcase"
+        sheet.append(
+            [
+                "编号",
+                "运行目录",
+                "action",
+                "object",
+                "参数1",
+                "参数2",
+                "参数3",
+                "参数4",
+            ]
+        )
+        for key in check_keys:
+            sheet.append(
+                [
+                    "sys-001",
+                    "sys-001",
+                    "check_output",
+                    "outdta",
+                    key,
+                    "0",
+                    "nusolsyslmr",
+                    None,
+                ]
+            )
+        workbook.save(script)
+        workbook.close()
+
+        check = data_dir / "test_check.xlsx"
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["编号", "期望值", "实际值", "偏差", "结论"])
+        sheet.append(["sys-001", None, None, None, None])
+        workbook.save(check)
+        workbook.close()
+
+        config = {
+            "dataConfigPath": "data/test_data.xlsx",
+            "checkConfigPath": "data/test_check.xlsx",
+            "inputsDir": "inputs",
+            "testCasesDir": "test_cases",
+            "logDir": "log",
+            "softwareType": "nusolsyslmr",
+            "maxWorkers": 1,
+            "runMode": "simulate",
+        }
+        (self.root / "config.yaml").write_text(
+            yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        calls = []
+
+        def fake_execute(command, context=None):
+            key = str(command[4])
+            run_dir = self.root / "test_cases" / str(command[1])
+            calls.append(key)
+            write_check_record(
+                run_dir,
+                {
+                    "case_no": "sys-001",
+                    "status": "failed",
+                    "passed": False,
+                    "key": key,
+                    "comparison": {"max_relative_error": 0.1},
+                },
+            )
+            return False
+
+        with patch(
+            "run_prisma.executor.execute_command",
+            side_effect=fake_execute,
+        ):
+            summary = execute_testcase(
+                project_root=self.root,
+                max_workers=1,
+                return_summary=True,
+            )
+
+        self.assertEqual(calls, check_keys)
+        outcome = summary.outcomes["sys-001"]
+        self.assertFalse(outcome.passed)
+        self.assertEqual(outcome.failure_type, "comparison")
+        self.assertEqual(outcome.failed_step, 1)
+        self.assertEqual(outcome.failed_action, "check_output")
+        self.assertEqual(outcome.commands_completed, len(check_keys))
+        self.assertIn("4 个结果检查不通过", outcome.error_message)
 
     def test_expected_failure_status_controls_uncompared_case_conclusion(self):
         run_dirs = {
