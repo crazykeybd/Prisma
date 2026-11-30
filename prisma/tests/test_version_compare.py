@@ -121,21 +121,21 @@ class ReportDiscoveryTests(unittest.TestCase):
                 root,
                 "run-old",
                 version="1.0",
-                finished_at="2026-01-01T00:00:00+00:00",
+                finished_at="2026-01-01T00:00:00",
                 cases=[_case("A", passed=True)],
             )
             _write_report(
                 root,
                 "run-new",
                 version="2.0",
-                finished_at="2026-02-01T00:00:00+00:00",
+                finished_at="2026-02-01T00:00:00",
                 cases=[_case("A", passed=True)],
             )
             _write_report(
                 root,
                 "run-unlabeled",
                 version="",
-                finished_at="2025-12-01T00:00:00+00:00",
+                finished_at="2025-12-01T00:00:00",
                 cases=[_case("A", passed=True)],
             )
 
@@ -147,7 +147,64 @@ class ReportDiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(reports[0]["version"], "2.0")
         self.assertEqual(reports[-1]["version"], UNLABELED_VERSION)
-        self.assertIn("2.0 · run-new", reports[0]["label"])
+        self.assertEqual(reports[0]["run_time_label"], "02-01 00:00")
+        self.assertEqual(reports[0]["run_time_full"], "2026-02-01 00:00")
+        self.assertEqual(reports[0]["run_short_id"], "run-new")
+        self.assertEqual(reports[0]["label"], "2.0 · 02-01 00:00 · run-new")
+
+    def test_labels_distinguish_same_version_runs(self):
+        with tempfile.TemporaryDirectory(prefix="prisma-compare-labels-") as temp_dir:
+            root = Path(temp_dir)
+            _write_report(
+                root,
+                "20261130-083942-27110a0f",
+                version="NUSOLSYS-LMVer:1.1.1",
+                finished_at="2026/11/30 16:39:42",
+                cases=[_case("A", passed=True)],
+            )
+            _write_report(
+                root,
+                "20261130-082435-63229bb2",
+                version="NUSOLSYS-LMVer:1.1.1",
+                finished_at="2026/11/30 16:24:35",
+                cases=[_case("A", passed=True)],
+            )
+
+            reports = discover_reports(root)
+
+        self.assertEqual(
+            [report["run_short_id"] for report in reports],
+            ["27110a0f", "63229bb2"],
+        )
+        self.assertEqual(
+            [report["run_time_full"] for report in reports],
+            ["2026-11-30 16:39", "2026-11-30 16:24"],
+        )
+        self.assertEqual(len({report["label"] for report in reports}), 2)
+
+    def test_unlabeled_runs_get_distinct_labels(self):
+        with tempfile.TemporaryDirectory(prefix="prisma-compare-unlabeled-") as temp_dir:
+            root = Path(temp_dir)
+            _write_report(
+                root,
+                "run-first",
+                version="",
+                finished_at="2026-02-01T00:00:00",
+                cases=[_case("A", passed=True)],
+            )
+            _write_report(
+                root,
+                "run-second",
+                version="",
+                finished_at="2026-02-02T00:00:00",
+                cases=[_case("A", passed=True)],
+            )
+
+            reports = discover_reports(root)
+
+        self.assertEqual(reports[0]["version_label"], UNLABELED_VERSION)
+        self.assertEqual(reports[0]["label"], f"{UNLABELED_VERSION} · 02-02 00:00 · run-second")
+        self.assertNotEqual(reports[0]["label"], reports[1]["label"])
 
     def test_uses_report_directory_as_run_id_when_snapshot_id_differs(self):
         with tempfile.TemporaryDirectory(prefix="prisma-compare-run-id-") as temp_dir:

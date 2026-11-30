@@ -14,6 +14,10 @@ from typing import Any
 UNLABELED_VERSION = "未标注版本"
 REPORTS_RELATIVE_PATH = Path("exports") / "reports"
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_RUN_TIME_RE = re.compile(
+    r"^(?P<year>\d{4})[-/](?P<month>\d{1,2})[-/](?P<day>\d{1,2})"
+    r"[ T](?P<hour>\d{1,2}):(?P<minute>\d{2})"
+)
 
 
 class VersionCompareError(ValueError):
@@ -91,6 +95,41 @@ def _parse_timestamp(value: Any) -> float | None:
     return parsed.timestamp()
 
 
+def _run_time_labels(value: Any) -> tuple[str, str]:
+    """Return local compact and full labels, preserving timezone-naive runs."""
+
+    text = _text(value)
+    if not text:
+        return "", text
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        match = _RUN_TIME_RE.match(text)
+        if not match:
+            return "", text
+        year = int(match.group("year"))
+        month = int(match.group("month"))
+        day = int(match.group("day"))
+        hour = int(match.group("hour"))
+        minute = match.group("minute")
+    else:
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone()
+        year = parsed.year
+        month = parsed.month
+        day = parsed.day
+        hour = parsed.hour
+        minute = f"{parsed.minute:02d}"
+    return (
+        f"{month:02d}-{day:02d} {hour:02d}:{minute}",
+        f"{year}-{month:02d}-{day:02d} {hour:02d}:{minute}",
+    )
+
+
+def _run_short_id(run_id: str) -> str:
+    return run_id[-8:] if len(run_id) > 12 else run_id
+
+
 def _known_passed(case: dict) -> bool:
     if isinstance(case.get("passed"), bool):
         return case["passed"]
@@ -163,14 +202,25 @@ def _report_summary(
         _text(data.get("started_at"))
         or _text(manifest.get("started_at"))
     )
+    run_time_label, run_time_full = _run_time_labels(finished_at or started_at)
+    run_short_id = _run_short_id(run_id)
+    label_parts = [version]
+    if run_time_label:
+        label_parts.append(run_time_label)
+    if run_short_id:
+        label_parts.append(run_short_id)
+    version_label = " · ".join(label_parts)
     duration = _number(
         data.get("duration_seconds", manifest.get("duration_seconds"))
     )
     return {
         "run_id": run_id,
+        "run_short_id": run_short_id,
+        "run_time_label": run_time_label,
+        "run_time_full": run_time_full,
         "version": version,
         "version_label": version,
-        "label": f"{version} · {run_id}",
+        "label": version_label,
         "software": software,
         "software_name": _text(
             software.get("display_name") or software.get("key")

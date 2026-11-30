@@ -385,8 +385,12 @@
   .compare-version-tag.latest { background:#e9f7f0; color:var(--ok); }
   .compare-version-main { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 9px; min-width:0; }
   .compare-version-main b { font-size:16px; color:var(--fg); }
-  .compare-version-run { min-width:0; color:#40546c; font-family:Consolas,"Cascadia Mono",monospace;
-    font-size:11px; overflow-wrap:anywhere; }
+  .compare-version-software { min-width:0; color:#52657a; font-size:12px; overflow-wrap:anywhere; }
+  .compare-version-meta { display:flex; align-items:center; gap:5px 9px; flex-wrap:wrap; margin-top:5px;
+    color:#40546c; font-size:11px; }
+  .compare-version-run { display:inline-flex; align-items:center; height:20px; padding:0 6px;
+    border:1px solid #d6e0eb; border-radius:4px; background:#f5f8fc; color:#40546c;
+    font-family:Consolas,"Cascadia Mono",monospace; font-size:10px; overflow-wrap:anywhere; }
   .compare-version-note { margin-top:5px; color:var(--dim); font-size:11px; line-height:1.5;
     overflow-wrap:anywhere; }
   .compare-version-arrow { text-align:center; color:var(--acc); font-size:20px; }
@@ -5705,8 +5709,25 @@ function compareDurationLabel(value) {
   return `${minutes} 分 ${rest.toFixed(1)} 秒`;
 }
 
-function compareOptionHtml(run) {
-  const label = run.label || `${run.version_label || "未标注版本"} · ${run.run_id}`;
+function compareRunShortId(run) {
+  const runId = String(run.run_id || "");
+  return run.run_short_id || (runId.length > 12 ? runId.slice(-8) : runId);
+}
+
+function compareRunTime(run, full) {
+  if (full && run.run_time_full) return run.run_time_full;
+  if (!full && run.run_time_label) return run.run_time_label;
+  return fmtDate(run.finished_at || run.started_at);
+}
+
+function compareOptionHtml(run, index) {
+  const recency = index === 0 ? "最新" : index === 1 ? "上一轮" : "";
+  const time = compareRunTime(run, true);
+  const version = run.version_label || "未标注版本";
+  const shortId = compareRunShortId(run);
+  const label = [recency, time, version, shortId ? `#${shortId}` : ""]
+    .filter(Boolean)
+    .join(" · ");
   return `<option value="${esc(run.run_id)}">${esc(label)}</option>`;
 }
 
@@ -5734,7 +5755,7 @@ async function loadCompareRuns(force) {
       document.getElementById("compareOutput").style.display = "none";
     }
     baseline.innerHTML = compareRuns.length
-      ? compareRuns.map(compareOptionHtml).join("")
+      ? compareRuns.map((run, index) => compareOptionHtml(run, index)).join("")
       : `<option value="">暂无可用运行记录</option>`;
     latest.innerHTML = baseline.innerHTML;
     if (!compareRuns.length) {
@@ -5797,7 +5818,8 @@ async function runVersionCompare() {
     compareResult = data;
     renderCompareResult();
     setCompareStatus(
-      `对比完成：${data.baseline.version_label} → ${data.latest.version_label}。`,
+      `对比完成：${compareRunTime(data.baseline, true)}（#${compareRunShortId(data.baseline)}）`
+      + ` → ${compareRunTime(data.latest, true)}（#${compareRunShortId(data.latest)}）。`,
       false
     );
     warn("");
@@ -5875,15 +5897,19 @@ function compareCountCard(label, value, tone, note) {
 }
 
 function renderCompareVersionBand(run, label, latest) {
+  const shortId = compareRunShortId(run);
   return `<div class="compare-version-side">
     <span class="compare-version-tag ${latest ? "latest" : ""}">${esc(label)}</span>
     <span class="compare-version-main">
       <b>${esc(run.version_label || "未标注版本")}</b>
-      <span class="compare-version-run">${esc(run.run_id)}</span>
+      <span class="compare-version-software">${esc(run.software_name || "软件未标注")}</span>
     </span>
+    <div class="compare-version-meta">
+      <span>${esc(compareRunTime(run, true))}</span>
+      <span class="compare-version-run" title="${esc(run.run_id)}">运行 #${esc(shortId)}</span>
+    </div>
     <div class="compare-version-note">
-      ${esc(run.software_name || "软件未标注")} · ${esc(compareModeLabel(run.mode))}<br>
-      ${esc(fmtDate(run.finished_at || run.started_at))} · 耗时 ${esc(compareDurationLabel(run.duration_seconds))}
+      ${esc(compareModeLabel(run.mode))} · 耗时 ${esc(compareDurationLabel(run.duration_seconds))}
     </div>
   </div>`;
 }
