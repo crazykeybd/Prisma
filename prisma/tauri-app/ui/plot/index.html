@@ -10,8 +10,98 @@
     />
     <meta name="theme-color" content="#0c665a" />
     <title>Plot Workbench | 核热工数据分析</title>
-    <script type="module" crossorigin src="./assets/index-VeT_i2n7.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-C_VRRsqi.css">
+    <script>
+      // CentOS 7.9 ships Firefox 78 ESR. Plotly/React touch a few newer
+      // standard library helpers, so provide small fallbacks before the
+      // module bundle is evaluated.
+      (function () {
+        if (!Object.hasOwn) {
+          Object.hasOwn = function (target, key) {
+            return Object.prototype.hasOwnProperty.call(target, key);
+          };
+        }
+        function at(index) {
+          var length = this.length;
+          var k = Math.trunc(index) || 0;
+          if (k < 0) k += length;
+          return k < 0 || k >= length ? undefined : this[k];
+        }
+        if (!Array.prototype.at) {
+          Object.defineProperty(Array.prototype, "at", {
+            value: at, writable: true, configurable: true,
+          });
+        }
+        if (!String.prototype.at) {
+          Object.defineProperty(String.prototype, "at", {
+            value: at, writable: true, configurable: true,
+          });
+        }
+        if (!String.prototype.toWellFormed) {
+          Object.defineProperty(String.prototype, "toWellFormed", {
+            value: function () {
+              var out = "";
+              for (var i = 0; i < this.length; i += 1) {
+                var code = this.charCodeAt(i);
+                if (code >= 0xd800 && code <= 0xdbff) {
+                  var next = this.charCodeAt(i + 1);
+                  if (next >= 0xdc00 && next <= 0xdfff) {
+                    out += this.charAt(i) + this.charAt(i + 1);
+                    i += 1;
+                  } else {
+                    out += "\ufffd";
+                  }
+                } else if (code >= 0xdc00 && code <= 0xdfff) {
+                  out += "\ufffd";
+                } else {
+                  out += this.charAt(i);
+                }
+              }
+              return out;
+            },
+            writable: true,
+            configurable: true,
+          });
+        }
+        if (typeof FinalizationRegistry === "undefined") {
+          window.FinalizationRegistry = function () {
+            this.register = function () {};
+            this.unregister = function () {};
+            this.cleanupSome = function () {};
+          };
+        }
+        // Plotly injects its stylesheet with insertRule(). Firefox 78 (the
+        // CentOS 7.9 system browser) rejects :focus-visible there and throws,
+        // which would abort the whole module. Retry with a supported selector
+        // and ignore genuinely invalid rules instead of failing hard.
+        function installRuleFallback(proto, method) {
+          var original = proto && proto[method];
+          if (typeof original !== "function") return;
+          proto[method] = function (rule, style, index) {
+            try {
+              return original.apply(this, arguments);
+            } catch (error) {
+              var retry = String(rule).replace(/:focus-visible/g, ":-moz-focusring");
+              if (retry !== String(rule)) {
+                try {
+                  if (method === "insertRule") return original.call(this, retry, style);
+                  return original.call(this, retry, style, index);
+                } catch (ignored) {}
+              }
+              if (window.console && console.warn) {
+                console.warn("Skipped unsupported CSS rule:", String(rule).slice(0, 200));
+              }
+              return -1;
+            }
+          };
+        }
+        if (window.CSSStyleSheet) {
+          installRuleFallback(CSSStyleSheet.prototype, "insertRule");
+          installRuleFallback(CSSStyleSheet.prototype, "addRule");
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-CwftxJhd.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-IbBc_Pl5.css">
   </head>
   <body>
     <div id="root"></div>

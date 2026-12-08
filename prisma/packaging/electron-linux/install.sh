@@ -107,7 +107,7 @@ copy_payload() {
 }
 
 if [ -d "$DESTINATION" ]; then
-  # Program files are updated while user projects, data, inputs, imported
+  # Program files are updated while user projects, reports, skills, imported
   # software, logs and custom configuration remain in place.
   mkdir -p "$STAGING"
   tar \
@@ -117,6 +117,9 @@ if [ -d "$DESTINATION" ]; then
     --exclude="./resources/app/inputs" \
     --exclude="./resources/app/software-library" \
     --exclude="./resources/app/projects" \
+    --exclude="./resources/app/test_cases" \
+    --exclude="./resources/app/exports" \
+    --exclude="./resources/app/skills" \
     --exclude="./resources/app/log" \
     --exclude="./resources/app/config" \
     -C "$SOURCE_DIR" -cf - . | tar -C "$STAGING" -xf -
@@ -131,6 +134,9 @@ mkdir -p \
   "$DESTINATION/resources/app/inputs" \
   "$DESTINATION/resources/app/software-library" \
   "$DESTINATION/resources/app/projects" \
+  "$DESTINATION/resources/app/test_cases" \
+  "$DESTINATION/resources/app/exports" \
+  "$DESTINATION/resources/app/skills" \
   "$DESTINATION/resources/app/log" \
   "$DESTINATION/resources/app/config"
 chmod 755 "$DESTINATION/electron" "$DESTINATION/prisma" \

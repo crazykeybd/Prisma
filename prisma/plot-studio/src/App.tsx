@@ -296,6 +296,7 @@ function App() {
   )
   const [isPlotDataDialogOpen, setIsPlotDataDialogOpen] = useState(false)
   const [isExportOpen, setIsExportOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [binaryImport, setBinaryImport] =
     useState<BinaryImportState | null>(null)
   const [importTask, setImportTask] = useState<ImportTask | null>(null)
@@ -820,7 +821,14 @@ function App() {
 
   async function exportImage(format: 'png' | 'svg') {
     if (!plotRef.current) return
+    setExporting(true)
     try {
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve())
+        })
+      })
+      await new Promise((resolve) => window.setTimeout(resolve, 120))
       const dataUrl = await Plotly.toImage(plotRef.current, {
         format,
         width: 1800,
@@ -843,6 +851,8 @@ function App() {
     } catch {
       setIsExportOpen(false)
       notify('图像导出失败。', 'error')
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -1388,6 +1398,7 @@ function App() {
               datasets={project.datasets}
               derivedSeries={project.derivedSeries}
               settings={project.chart}
+              exporting={exporting}
             />
             {project.datasets.length === 0 && (
               <div className="empty-plot">

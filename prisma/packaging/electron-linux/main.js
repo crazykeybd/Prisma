@@ -151,7 +151,7 @@ function requestBackend({ requestPath, method = "GET", body = "" }) {
   });
 }
 
-async function pickFile(kind) {
+function fileFilters(kind) {
   let filters = [];
   if (kind === "input") {
     filters = [
@@ -169,9 +169,33 @@ async function pickFile(kind) {
       { name: "All files", extensions: ["*"] },
     ];
   }
+  return filters;
+}
+
+async function pickFile(kind) {
+  const filters = fileFilters(kind);
   const options = { title: "Select file", properties: ["openFile"] };
   if (filters.length) options.filters = filters;
   const result = await dialog.showOpenDialog(mainWindow, options);
+  return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
+}
+
+async function pickFiles(kind) {
+  const filters = fileFilters(kind);
+  const options = {
+    title: "Select files",
+    properties: ["openFile", "multiSelections"],
+  };
+  if (filters.length) options.filters = filters;
+  const result = await dialog.showOpenDialog(mainWindow, options);
+  return result.canceled || !result.filePaths.length ? null : result.filePaths;
+}
+
+async function pickFolder() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Select folder",
+    properties: ["openDirectory"],
+  });
   return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
 }
 
@@ -204,6 +228,69 @@ async function openSoftwareLibrary(targetPath) {
   if (error) throw new Error(error);
 }
 
+async function openPath(targetPath) {
+  const raw = String(targetPath || "");
+  if (!path.isAbsolute(raw)) throw new Error("只能打开绝对路径");
+  const resolved = path.resolve(raw);
+  let stat = null;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (_error) {
+    throw new Error("路径不存在，请刷新后重试");
+  }
+  if (stat.isDirectory()) {
+    const error = await shell.openPath(resolved);
+    if (error) throw new Error("无法打开文件夹: " + error);
+    return;
+  }
+  shell.showItemInFolder(resolved);
+}
+
+async function openReport(targetPath) {
+  const raw = String(targetPath || "");
+  if (!path.isAbsolute(raw)) throw new Error("测试报告路径必须是绝对路径");
+  const resolved = path.resolve(raw);
+  let stat = null;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (_error) {
+    throw new Error("测试报告文件不存在");
+  }
+  if (!stat.isFile()) throw new Error("测试报告文件不存在");
+  if (path.extname(resolved).toLowerCase() !== ".html") {
+    throw new Error("只能打开 HTML 测试报告");
+  }
+  const error = await shell.openPath(resolved);
+  if (error) throw new Error("无法打开测试报告: " + error);
+}
+
+async function saveExport(kind, defaultName, contentBase64) {
+  const specs = {
+    png: { title: "导出 PNG 图像", filter: "PNG 图像", extension: "png" },
+    svg: { title: "导出 SVG 矢量图", filter: "SVG 矢量图", extension: "svg" },
+    csv: { title: "导出 CSV 数据", filter: "CSV 数据", extension: "csv" },
+    tsv: { title: "导出 TSV 数据", filter: "TSV 数据", extension: "tsv" },
+    project: { title: "保存 Plot 项目", filter: "Plot 项目", extension: "json" },
+  };
+  const spec = specs[String(kind || "")];
+  if (!spec) throw new Error("不支持的导出类型");
+  const safeName = path.basename(String(defaultName || "export." + spec.extension));
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: spec.title,
+    defaultPath: safeName,
+    filters: [
+      { name: spec.filter, extensions: [spec.extension] },
+      { name: "所有文件", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePath) return null;
+  let destination = path.resolve(result.filePath);
+  if (!path.extname(destination)) destination += "." + spec.extension;
+  const bytes = Buffer.from(String(contentBase64 || ""), "base64");
+  fs.writeFileSync(destination, bytes);
+  return destination;
+}
+
 ipcMain.handle("tauri-invoke", async (_event, command, args = {}) => {
   switch (command) {
     case "get_port":
@@ -216,11 +303,23 @@ ipcMain.handle("tauri-invoke", async (_event, command, args = {}) => {
       });
     case "pick_file":
       return pickFile(args.kind);
+    case "pick_files":
+      return pickFiles(args.kind);
+    case "pick_folder":
+      return pickFolder();
     case "pick_project_manifest":
       return pickProjectManifest();
     case "open_software_library":
       await openSoftwareLibrary(args.path);
       return null;
+    case "open_path":
+      await openPath(args.path);
+      return null;
+    case "open_report":
+      await openReport(args.path);
+      return null;
+    case "save_export":
+      return saveExport(args.kind, args.defaultName, args.contentBase64);
     default:
       throw new Error(`Unknown desktop command: ${command}`);
   }

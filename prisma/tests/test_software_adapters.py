@@ -177,8 +177,8 @@ class Relap5CompatibilityTests(unittest.TestCase):
 
     def test_nusolsyslmr_input_deck_is_staged_as_indta(self):
         adapter = get_adapter("nusolsyslmr")
-        source = (Path(__file__).resolve().parents[1] / "inputs" /
-                  "nusolsyslmr" / "indta.i")
+        source = (Path(__file__).resolve().parents[1] / "software-library" /
+                  "nusolsyslmr" / "templates" / "indta.i")
         with tempfile.TemporaryDirectory() as temp_dir:
             request = SoftwareRunRequest(
                 case_no="TC-NUSOL",

@@ -1,9 +1,11 @@
 # Distribution and build output
 /dist/
+/build/
 /prisma/build/
 /prisma/tauri-app/src-tauri/target/
 /prisma/tauri-app/src-tauri/gen/
 /prisma/packaging/vendor/
+/prisma/connector/node_modules/
 
 # Python environments and caches
 **/.venv/
@@ -16,12 +18,14 @@
 
 # Runtime projects and logs
 /prisma/projects/
+/prisma/project.json
 /prisma/log/
 **/.prisma/
 *.log
 
 # Local AI endpoint configuration
 /prisma/config/ai.yaml
+/prisma/config/ai_connections.json
 
 # Legacy runtime inputs: keep text templates, exclude third-party programs
 /prisma/inputs/Almond
@@ -55,6 +59,8 @@
 # OS, editor, and shortcut files
 .DS_Store
 Thumbs.db
+prisma/data/prisma_users.db
+prisma/data/prisma_users.db-*
 Desktop.ini
 *.lnk
 *.swp

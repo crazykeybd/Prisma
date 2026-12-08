@@ -137,10 +137,9 @@ fn spawn_backend(root: &std::path::Path, port: u16) -> Result<Child, String> {
     Err(format!("failed to start python backend ({last_err})"))
 }
 
-#[tauri::command]
-fn pick_file(kind: String) -> Option<String> {
+fn input_file_dialog(kind: &str) -> rfd::FileDialog {
     let mut dlg = rfd::FileDialog::new();
-    dlg = match kind.as_str() {
+    dlg = match kind {
         "exec" => dlg.add_filter("Executable", &["exe"]),
         "input" => dlg
             .add_filter(
@@ -148,12 +147,39 @@ fn pick_file(kind: String) -> Option<String> {
                 &["i", "inp", "txt", "dat", "relap", "deck", "json"],
             )
             .add_filter("All Files", &["*"]),
+        "manifest" => dlg
+            .add_filter("批量清单", &["csv", "xlsx"])
+            .add_filter("All Files", &["*"]),
         "output" => dlg
             .add_filter("RELAP5 输出文件", &["out", "outdta", "txt", "log", "dat"])
             .add_filter("All Files", &["*"]),
         _ => dlg.add_filter("Excel", &["xlsx"]),
     };
-    dlg.pick_file().map(|p| p.to_string_lossy().to_string())
+    dlg
+}
+
+#[tauri::command]
+fn pick_file(kind: String) -> Option<String> {
+    input_file_dialog(&kind)
+        .pick_file()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn pick_files(kind: String) -> Option<Vec<String>> {
+    input_file_dialog(&kind).pick_files().map(|paths| {
+        paths
+            .into_iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect()
+    })
+}
+
+#[tauri::command]
+fn pick_folder() -> Option<String> {
+    rfd::FileDialog::new()
+        .pick_folder()
+        .map(|path| path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -305,8 +331,9 @@ fn api_proxy(
     let method = method.unwrap_or_else(|| "GET".to_string());
     let body = body.unwrap_or_default();
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|e| e.to_string())?;
+    // Model requests may use the 3600-second connection timeout plus local overhead.
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(300)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(3700)))
         .map_err(|e| e.to_string())?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -377,6 +404,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_file,
+            pick_files,
+            pick_folder,
             save_export,
             pick_project_manifest,
             open_software_library,

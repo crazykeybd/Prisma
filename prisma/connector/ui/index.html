@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prisma 连接器</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" role="img">
+            <path d="M32 6 53 14v17c0 13-8.5 22.7-21 27-12.5-4.3-21-14-21-27V14Z" fill="none" stroke="currentColor" stroke-width="4"/>
+            <path d="M21 32.5 28.5 40 44 24" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Prisma</div>
+          <div class="brand-subtitle">安全连接器</div>
+        </div>
+      </div>
+
+      <ol class="steps">
+        <li><span>1</span><div><strong>填写服务器</strong><small>地址、SSH 账号与凭据</small></div></li>
+        <li><span>2</span><div><strong>确认主机指纹</strong><small>首次连接由管理员核对</small></div></li>
+        <li><span>3</span><div><strong>直接使用</strong><small>自动建隧道并打开 Prisma</small></div></li>
+      </ol>
+
+      <div class="security-note">
+        <div class="security-title">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 5v6c0 5-3.2 9-8 11-4.8-2-8-6-8-11V5Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m8.5 12 2.2 2.2 4.8-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          安全说明
+        </div>
+        <p>SSH 凭据只用于建立加密隧道。勾选保存时使用系统凭据保护；Prisma 登录仍使用网页账号。</p>
+      </div>
+
+      <div class="sidebar-footer">
+        <span id="platformLabel">桌面端</span>
+        <span id="versionLabel">v0.1.0</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1>连接 Prisma 多用户服务</h1>
+          <p>无需终端和端口参数，客户端自动建立 SSH 隧道。</p>
+        </div>
+        <div id="statusPill" class="status-pill status-idle">
+          <span class="status-dot"></span>
+          <span id="statusText">未连接</span>
+        </div>
+      </header>
+
+      <div id="notice" class="notice" hidden></div>
+
+      <section class="panel connection-panel">
+        <div class="panel-heading profile-heading">
+          <div>
+            <h2>连接配置</h2>
+            <p id="profileHint">选择已保存配置，或新建一个连接。</p>
+          </div>
+          <div class="profile-actions">
+            <select id="profileSelect" aria-label="连接配置"></select>
+            <button id="btnNew" type="button" class="button button-quiet">新建</button>
+            <button id="btnImport" type="button" class="button button-quiet">导入</button>
+            <button id="btnExport" type="button" class="button button-quiet">导出模板</button>
+            <button id="btnDelete" type="button" class="button button-quiet danger-text">删除</button>
+          </div>
+        </div>
+
+        <form id="connectionForm" autocomplete="off" novalidate>
+          <div class="form-grid">
+            <label class="field field-wide">
+              <span>配置名称</span>
+              <input id="profileName" name="profileName" type="text" maxlength="80" placeholder="例如：测试组服务器">
+            </label>
+
+            <label class="field field-grow">
+              <span>服务器地址</span>
+              <input id="host" name="host" type="text" spellcheck="false" placeholder="例如：192.168.10.20 或 prisma.example.com">
+            </label>
+
+            <label class="field field-port">
+              <span>SSH 端口</span>
+              <input id="sshPort" name="sshPort" type="number" min="1" max="65535" value="22">
+            </label>
+
+            <label class="field">
+              <span>SSH 账号</span>
+              <input id="username" name="username" type="text" spellcheck="false" placeholder="Linux 登录账号">
+            </label>
+
+            <div class="field">
+              <span>认证方式</span>
+              <div class="segmented" role="group" aria-label="SSH 认证方式">
+                <label><input id="authPassword" type="radio" name="authMethod" value="password" checked><span>密码</span></label>
+                <label><input id="authPrivateKey" type="radio" name="authMethod" value="privateKey"><span>私钥</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div id="passwordGroup" class="credential-block">
+            <label class="field">
+              <span>SSH 密码 <em id="passwordSaved" class="saved-label" hidden>已安全保存</em></span>
+              <div class="input-with-action">
+                <input id="password" name="password" type="password" autocomplete="new-password" placeholder="输入 SSH 登录密码">
+                <button id="togglePassword" type="button" class="inline-button" aria-label="显示或隐藏密码">显示</button>
+              </div>
+            </label>
+          </div>
+
+          <div id="privateKeyGroup" class="credential-block" hidden>
+            <label class="field">
+              <span>SSH 私钥文件</span>
+              <div class="input-with-action">
+                <input id="privateKeyPath" name="privateKeyPath" type="text" spellcheck="false" placeholder="选择 OpenSSH 私钥文件">
+                <button id="btnBrowseKey" type="button" class="inline-button">浏览...</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>私钥口令 <em id="passphraseSaved" class="saved-label" hidden>已安全保存</em></span>
+              <div class="input-with-action">
+                <input id="passphrase" name="passphrase" type="password" autocomplete="new-password" placeholder="私钥没有口令时留空">
+                <button id="togglePassphrase" type="button" class="inline-button" aria-label="显示或隐藏私钥口令">显示</button>
+              </div>
+            </label>
+          </div>
+
+          <details class="advanced">
+            <summary>高级设置</summary>
+            <div class="form-grid advanced-grid">
+              <label class="field">
+                <span>服务器 Prisma 端口</span>
+                <input id="remotePort" name="remotePort" type="number" min="1" max="65535" value="18443">
+              </label>
+              <label class="field">
+                <span>本地端口</span>
+                <input id="localPort" name="localPort" type="number" min="0" max="65535" value="0">
+                <small>填 0 自动选择空闲端口</small>
+              </label>
+              <label class="check-field">
+                <input id="autoReconnect" name="autoReconnect" type="checkbox" checked>
+                <span>断线后自动重连</span>
+              </label>
+              <label class="check-field">
+                <input id="savePassword" name="savePassword" type="checkbox" checked>
+                <span>使用系统凭据安全保存密码/私钥口令</span>
+              </label>
+            </div>
+            <p id="safeStorageHint" class="field-hint">密码和私钥口令不会以明文写入配置文件。</p>
+          </details>
+
+          <div class="form-actions">
+            <button id="btnConnect" type="submit" class="button button-primary">
+              <span class="button-spinner" aria-hidden="true"></span>
+              <span>连接并打开 Prisma</span>
+            </button>
+            <button id="btnTest" type="button" class="button button-secondary">测试连接</button>
+            <button id="btnSave" type="button" class="button button-quiet">保存配置</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="connectedCard" class="panel connected-card" hidden>
+        <div class="connected-heading">
+          <div class="connection-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M8 12h8M6.5 8.5 3 12l3.5 3.5M17.5 8.5 21 12l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div>
+            <h2>连接已建立</h2>
+            <p id="connectionSummary">SSH 隧道和 Prisma 服务均正常。</p>
+          </div>
+        </div>
+        <div class="url-row">
+          <code id="localUrl">https://localhost:18443/</code>
+          <button id="btnCopyUrl" type="button" class="button button-quiet">复制</button>
+        </div>
+        <div class="connected-actions">
+          <button id="btnOpenRemote" type="button" class="button button-primary">打开 Prisma</button>
+          <button id="btnOpenBrowser" type="button" class="button button-secondary">用系统浏览器打开</button>
+          <button id="btnDisconnect" type="button" class="button button-quiet danger-text">断开连接</button>
+        </div>
+        <p class="certificate-hint">首次使用系统浏览器时可能提示自签名证书；推荐使用客户端内窗口。</p>
+      </section>
+
+      <section class="panel log-panel">
+        <div class="panel-heading log-heading">
+          <div>
+            <h2>连接日志</h2>
+            <p>出现问题时，可将日志发给服务器管理员。</p>
+          </div>
+          <div class="log-actions">
+            <button id="btnOpenLogs" type="button" class="button button-quiet">打开日志目录</button>
+            <button id="btnClearLogs" type="button" class="button button-quiet">清空显示</button>
+          </div>
+        </div>
+        <div id="logList" class="log-list" aria-live="polite">
+          <div class="log-empty">尚未建立连接。</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

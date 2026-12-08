@@ -19,7 +19,7 @@ BACKUP_DIR=""
 if [ "$PURGE" -eq 0 ] && [ -d "$APP_DIR/resources/app" ]; then
   BACKUP_DIR="$HOME/Prisma-user-data-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$BACKUP_DIR"
-  for name in data inputs software-library projects log config; do
+  for name in data inputs software-library projects test_cases exports skills log config; do
     if [ -d "$APP_DIR/resources/app/$name" ]; then
       mv "$APP_DIR/resources/app/$name" "$BACKUP_DIR/$name"
     fi

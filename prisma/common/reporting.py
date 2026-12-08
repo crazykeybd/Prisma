@@ -641,6 +641,20 @@ def _text(value) -> str:
     return "" if value is None else str(value).strip()
 
 
+def _indent_xml(element, level: int = 0, space: str = "  ") -> None:
+    """Python 3.8 compatible equivalent of xml.etree.ElementTree.indent."""
+    if level:
+        element.tail = "\n" + space * (level - 1)
+    if not len(element):
+        return
+    if not element.text or not element.text.strip():
+        element.text = "\n" + space * (level + 1)
+    for child in element:
+        _indent_xml(child, level + 1, space)
+    if not element[-1].tail or not element[-1].tail.strip():
+        element[-1].tail = "\n" + space * level
+
+
 def _normalized_header(value) -> str:
     return "".join(_text(value).split()).casefold()
 
@@ -1441,7 +1455,7 @@ def write_junit(data: dict, path: Path) -> Path:
     root.set("errors", str(errors))
     root.set("skipped", str(skipped))
     root.set("time", f"{float(data.get('duration_seconds') or 0):.6f}")
-    ET.indent(root, space="  ")
+    _indent_xml(root, 0, "  ")
     path.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
     return path

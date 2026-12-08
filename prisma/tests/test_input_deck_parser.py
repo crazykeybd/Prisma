@@ -442,7 +442,7 @@ class GenericDispatcherTests(unittest.TestCase):
             self.assertEqual(result["count"], 4)
             self.assertEqual(result["results"][0]["target"], "L2:1@2")
 
-    def test_numeric_record_query_hides_record_identifier_field(self) -> None:
+    def test_numeric_record_query_returns_full_line_but_hides_record_edit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="prisma-record-query-") as temp_dir:
             deck = Path(temp_dir) / "indta.i"
             deck.write_bytes(
@@ -467,6 +467,20 @@ class GenericDispatcherTests(unittest.TestCase):
                 [item["value"] for item in found["results"]],
                 ["-1.0", "623.09", "0.0000", "0.0"],
             )
+            self.assertTrue(all(
+                item["line_fields"]
+                == ["3030201", "-1.0", "623.09", "0.0000", "0.0"]
+                for item in found["results"]
+            ))
+            self.assertTrue(all(
+                item["line_field_targets"]
+                == [f"L3:{index}@3" for index in range(1, 6)]
+                for item in found["results"]
+            ))
+            self.assertTrue(all(
+                item["record_identifier_index"] == 0
+                for item in found["results"]
+            ))
 
             by_line = search_input_file(
                 deck, "L3", input_format="positional_text"
@@ -476,6 +490,10 @@ class GenericDispatcherTests(unittest.TestCase):
             self.assertEqual(
                 [item["target"] for item in by_line["results"]],
                 ["L3:2@3", "L3:3@3", "L3:4@3", "L3:5@3"],
+            )
+            self.assertEqual(
+                by_line["results"][0]["line_fields"],
+                ["3030201", "-1.0", "623.09", "0.0000", "0.0"],
             )
 
             exact = search_input_file(
@@ -514,6 +532,85 @@ class GenericDispatcherTests(unittest.TestCase):
                 ["3030201", "2.5", "700.0", "0.0100", "1.0"],
             )
             self.assertEqual(len(entry["raw"]), len(before_entry["raw"]))
+
+    def test_nusolsys_mixed_rows_keep_all_fields_and_comments(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prisma-nusol-mixed-") as temp_dir:
+            deck = Path(temp_dir) / "indta.i"
+            deck.write_bytes(
+                (
+                    "120   304010000   0.0     bipb    'prim'   0\n"
+                    "302  mflowj       304010000       "
+                    "*side1 coolant mass flow district 1 inlet\n"
+                    "20501200  load1 sum   1.0e-6  1.0   1   *MW\n"
+                ).encode("ascii")
+            )
+
+            parsed = parse_input_file(
+                deck, input_format="positional_text"
+            )
+            self.assertNotIn("error", parsed)
+            first, second, third = parsed["entries"][:3]
+            self.assertEqual(
+                first["fields"],
+                ["120", "304010000", "0.0", "bipb", "prim", "0"],
+            )
+            self.assertEqual(first["description"], "")
+            self.assertEqual(first["record_identifier_index"], 0)
+            self.assertEqual(
+                second["fields"], ["302", "mflowj", "304010000"]
+            )
+            self.assertEqual(
+                second["description"],
+                "*side1 coolant mass flow district 1 inlet",
+            )
+            self.assertEqual(
+                third["fields"],
+                ["20501200", "load1", "sum", "1.0e-6", "1.0", "1"],
+            )
+            self.assertEqual(third["description"], "*MW")
+
+            by_record = search_input_file(
+                deck, "120", input_format="positional_text"
+            )
+            self.assertTrue(by_record["ok"], by_record.get("error"))
+            self.assertEqual(
+                [
+                    item["value"]
+                    for item in by_record["results"]
+                    if item["line_no"] == 1
+                ],
+                ["304010000", "0.0", "bipb", "prim", "0"],
+            )
+            first_result = next(
+                item for item in by_record["results"]
+                if item["line_no"] == 1
+            )
+            self.assertEqual(
+                first_result["line_fields"],
+                ["120", "304010000", "0.0", "bipb", "prim", "0"],
+            )
+            self.assertEqual(
+                first_result["line_field_targets"],
+                [f"L1:{index}@1" for index in range(1, 7)],
+            )
+
+            by_line = search_input_file(
+                deck, "L1", input_format="positional_text"
+            )
+            self.assertTrue(by_line["ok"], by_line.get("error"))
+            self.assertEqual(
+                [item["target"] for item in by_line["results"]],
+                [f"L1:{index}@1" for index in range(2, 7)],
+            )
+
+            commented = search_input_file(
+                deck, "L2", input_format="positional_text"
+            )
+            self.assertTrue(commented["ok"], commented.get("error"))
+            self.assertEqual(
+                [item["value"] for item in commented["results"]],
+                ["mflowj", "304010000"],
+            )
 
 
 class StructuredAndJsonInputTests(unittest.TestCase):

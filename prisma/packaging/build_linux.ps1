@@ -78,9 +78,19 @@ if ($archive.Length -lt 10MB) {
     throw "Linux package is unexpectedly small: $($archive.Length) bytes"
 }
 $hash = Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256
-Set-Content -LiteralPath $ChecksumPath `
-    -Value ("{0}  {1}" -f $hash.Hash.ToLowerInvariant(), $archive.Name) `
-    -Encoding ascii
+$checksumLine = "{0}  {1}`n" -f $hash.Hash.ToLowerInvariant(), $archive.Name
+[System.IO.File]::WriteAllText(
+    $ChecksumPath,
+    $checksumLine,
+    [System.Text.Encoding]::ASCII
+)
+
+$ManualPath = Join-Path $OutputDir "Prisma-CentOS7.9-离线安装手册.md"
+Copy-Item -LiteralPath (Join-Path $PackagingDir "LINUX-INSTALL.md") `
+    -Destination $ManualPath -Force
+$UserManualPath = Join-Path $OutputDir "Prisma-CentOS7.9-普通用户安装手册.md"
+Copy-Item -LiteralPath (Join-Path $AppRoot "docs\集中式多用户-CentOS7.9-普通用户安装.md") `
+    -Destination $UserManualPath -Force
 
 Write-Host ""
 Write-Host "Linux package created:"
@@ -88,5 +98,7 @@ Write-Host "  $($archive.FullName)"
 Write-Host ("  Size: {0:N1} MB" -f ($archive.Length / 1MB))
 Write-Host "  SHA256: $($hash.Hash)"
 Write-Host "  Checksum: $ChecksumPath"
+Write-Host "  Manual: $ManualPath"
+Write-Host "  User manual: $UserManualPath"
 Write-Host "  Target: CentOS 7.9 x86_64"
 

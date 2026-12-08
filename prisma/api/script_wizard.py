@@ -15,19 +15,33 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
+from common.input_batch import (
+    INPUT_EXTENSIONS,
+    MAX_INPUT_BYTES,
+    InputBatchError,
+    normalize_relative_name,
+)
 from software import get_adapter, software_catalog
 from software.base import SoftwareAdapterError
 
 MAX_CASES = 60
+MAX_BATCH_CASES = 200
 DEFAULT_RUN_DIR_TEMPLATE = "test_cases/{case}"
 DEFAULT_TIMEOUT = 600
 RUN_KEYWORD = "run_software"
 
 _BAD_NAME_CHARS = re.compile(r'[\\/:*?"<>|]')
 _PLACEHOLDER = re.compile(r"\{case\}|\{no\}|\{index\}", re.IGNORECASE)
+_SAFE_CASE_STEM = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{index}" for index in range(1, 10)),
+    *(f"LPT{index}" for index in range(1, 10)),
+}
 
 
 class ScriptWizardError(ValueError):
@@ -339,3 +353,355 @@ def wizard_defaults(project=None, library=None) -> dict:
         "script_path": "data/test_data.xlsx",
         "case_numbers": case_numbers("TC", 3, 1),
     }
+
+
+def _batch_case_numbers(prefix: str, count: int, start: int) -> list[str]:
+    width = max(2, len(str(start + count - 1)))
+    return [f"{prefix}-{index:0{width}d}" for index in range(start, start + count)]
+
+
+def _sanitize_case_no(value: Any) -> str:
+    text = _text(value)
+    if not text:
+        return ""
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", text)
+    text = re.sub(r"\s+", "_", text)
+    text = re.sub(r"[-_]{2,}", lambda match: match.group(0)[0], text)
+    text = text.strip(" ._-")
+    if not text:
+        return ""
+    if text.split(".")[0].upper() in _WINDOWS_RESERVED:
+        text = "CASE-" + text
+    return text[:40].rstrip(" ._-")
+
+
+def _unique_case_no(value: str, used: set[str]) -> str:
+    base = value or "TC-001"
+    candidate = base
+    index = 2
+    while candidate.casefold() in used:
+        candidate = f"{base}-{index}"
+        index += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+def _normalize_target_dir(value: Any) -> str:
+    text = _text(value) or f"batch-{date.today():%Y%m%d}"
+    text = text.replace("\\", "/").strip("/")
+    if text.lower().startswith("inputs/"):
+        text = text[7:]
+    if (
+        not text
+        or Path(text).is_absolute()
+        or ":" in text
+        or ".." in Path(text).parts
+    ):
+        raise ScriptWizardError("归档目录必须是项目 inputs 下的相对路径")
+    parts = [part for part in Path(text).parts if part not in ("", ".")]
+    if not parts:
+        raise ScriptWizardError("归档目录不能为空")
+    return "/".join(parts)
+
+
+def _normalize_batch_checks(value: Any, label: str) -> list[dict]:
+    checks: list[dict] = []
+    for index, raw in enumerate(value or [], start=1):
+        if not isinstance(raw, dict):
+            continue
+        target = _text(raw.get("target") or raw.get("keyword"))
+        expected = _text(raw.get("value") or raw.get("expected"))
+        if not target and not expected:
+            continue
+        if not target:
+            raise ScriptWizardError(
+                f"{label}第 {index} 个检查项缺少结果关键字"
+            )
+        if not expected:
+            raise ScriptWizardError(
+                f"{label}的检查项 {target} 缺少期望值"
+            )
+        checks.append({"target": target, "value": expected})
+    return checks
+
+
+def _is_enabled(value: Any) -> bool:
+    if value is None:
+        return True
+    return _text(value).casefold() not in {"0", "false", "no", "off"}
+
+
+def normalize_batch_spec(spec: Any, project=None, library=None) -> dict:
+    """校验批量建剧规格，返回一张卡一个用例的规范化数据。"""
+    spec = spec if isinstance(spec, dict) else {}
+    software_key = _text(spec.get("software_key")) or _text(
+        getattr(project, "software_key", "")
+    )
+    if not software_key:
+        software_key = "relap5"
+    try:
+        adapter = get_adapter(software_key, library)
+    except SoftwareAdapterError as exc:
+        raise ScriptWizardError(str(exc)) from exc
+
+    executable = _text(spec.get("executable")) or _text(
+        getattr(adapter, "executable_name", "")
+    )
+    if not executable:
+        raise ScriptWizardError("可执行程序不能为空")
+
+    output = _text(spec.get("output")) or _text(
+        getattr(adapter, "output_filename", "")
+    )
+    if not output:
+        output = "output.txt"
+
+    timeout = _as_int(
+        spec.get("timeout"),
+        "超时（秒）",
+        int(getattr(adapter, "timeout_sec", 0) or DEFAULT_TIMEOUT),
+        1,
+        86400,
+    )
+    prefix = _text(spec.get("prefix")) or "TC"
+    case_numbers(prefix, 1, 1)
+    start = _as_int(spec.get("start"), "起始编号", 1, 1, 9999)
+    template = _text(spec.get("run_dir_template")) or DEFAULT_RUN_DIR_TEMPLATE
+    run_dir_for(template, "TC-01")
+    target_dir = _normalize_target_dir(spec.get("target_dir"))
+
+    raw_items = spec.get("inputs")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ScriptWizardError("请至少选择一张输入卡")
+    if len(raw_items) > MAX_BATCH_CASES:
+        raise ScriptWizardError(
+            f"一次最多生成 {MAX_BATCH_CASES} 个用例，当前 {len(raw_items)} 张；"
+            "请分批导入"
+        )
+    if len(raw_items) > 1 and not _PLACEHOLDER.search(template):
+        raise ScriptWizardError(
+            "运行目录模板必须包含 {case}，否则所有用例会写入同一目录"
+        )
+
+    fallback_numbers = _batch_case_numbers(prefix, len(raw_items), start)
+    used_numbers: set[str] = set()
+    items: list[dict] = []
+    for index, raw in enumerate(raw_items, start=1):
+        if not isinstance(raw, dict):
+            raise ScriptWizardError(f"第 {index} 张输入卡格式无效")
+
+        source_text = _text(raw.get("source"))
+        input_card_text = _text(raw.get("input_card"))
+        relative_name = _text(raw.get("relative_name"))
+        source_value = ""
+        if source_text:
+            source = Path(source_text).expanduser()
+            if not source.is_file():
+                raise ScriptWizardError(f"输入卡不存在: {source}")
+            if source.suffix.lower() not in INPUT_EXTENSIONS:
+                raise ScriptWizardError(f"不支持的输入卡格式: {source.name}")
+            size = source.stat().st_size
+            if size <= 0:
+                raise ScriptWizardError(f"输入卡为空文件: {source.name}")
+            if size > MAX_INPUT_BYTES:
+                raise ScriptWizardError(
+                    f"输入卡超过 {MAX_INPUT_BYTES // (1024 * 1024)} MB: {source.name}"
+                )
+            source = source.resolve()
+            source_value = str(source)
+            try:
+                relative_name = normalize_relative_name(
+                    relative_name or source.name
+                )
+            except InputBatchError as exc:
+                raise ScriptWizardError(str(exc)) from exc
+            input_card = f"{target_dir}/{relative_name}"
+        elif input_card_text:
+            try:
+                input_card = normalize_relative_name(input_card_text)
+            except InputBatchError as exc:
+                raise ScriptWizardError(str(exc)) from exc
+        else:
+            raise ScriptWizardError(f"第 {index} 张输入卡缺少文件路径")
+
+        requested = _text(raw.get("case_no"))
+        if requested:
+            base = _sanitize_case_no(requested)
+            if not base:
+                raise ScriptWizardError(f"第 {index} 张输入卡的用例编号无效")
+        else:
+            stem = Path(relative_name or source_value or input_card).stem
+            if _SAFE_CASE_STEM.fullmatch(stem):
+                base = f"{prefix}-{stem.upper()}"
+            else:
+                base = fallback_numbers[index - 1]
+        case_no = _unique_case_no(base, used_numbers)
+
+        items.append({
+            "source": source_value,
+            "relative_name": relative_name,
+            "input_card": input_card,
+            "case_no": case_no,
+            "enabled": _is_enabled(raw.get("enabled")),
+            "checks": _normalize_batch_checks(
+                raw.get("checks"), f"第 {index} 张输入卡"
+            ),
+            "hash": _text(raw.get("hash")),
+            "status": _text(raw.get("status")),
+            "format": _text(raw.get("format")),
+            "lines": _as_int(raw.get("lines"), "行数", 0, 0, 10**9),
+            "duplicate_of": _text(raw.get("duplicate_of")),
+            "warnings": [str(value) for value in (raw.get("warnings") or [])],
+        })
+
+    if not any(item["enabled"] for item in items):
+        raise ScriptWizardError("请至少启用一张输入卡")
+
+    return {
+        "software_key": adapter.key,
+        "executable": executable,
+        "output": output,
+        "timeout": timeout,
+        "prefix": prefix,
+        "start": start,
+        "run_dir_template": template,
+        "target_dir": target_dir,
+        "items": items,
+        "case_numbers": [
+            item["case_no"] for item in items if item["enabled"]
+        ],
+    }
+
+
+def build_batch_cases_from_data(data: dict) -> list[dict]:
+    """把规范化批量数据展开成剧本用例行。"""
+    cases: list[dict] = []
+    for item in data.get("items") or []:
+        if not item.get("enabled", True):
+            continue
+        case_no = item["case_no"]
+        input_card = item["input_card"]
+        run_dir = run_dir_for(data["run_dir_template"], case_no)
+        input_name = Path(input_card).name
+        rows = [[
+            run_dir,
+            "folder_prep",
+            case_no,
+            input_card,
+            data["executable"],
+            "",
+            "",
+        ]]
+        rows.append([
+            run_dir,
+            RUN_KEYWORD,
+            data["executable"],
+            data["software_key"],
+            input_name,
+            data["output"],
+            str(data["timeout"]),
+        ])
+        for check in item.get("checks") or []:
+            rows.append([
+                run_dir,
+                "check_output",
+                data["output"],
+                check["target"],
+                check["value"],
+                data["software_key"],
+                "",
+            ])
+        cases.append({"no": case_no, "rows": rows})
+    return cases
+
+
+def dedupe_batch_case_numbers(
+    cases: list[dict], used_numbers, run_dir_template: str
+) -> list[dict]:
+    """为追加批次避让已有用例编号，并同步运行目录与 folder_prep 标识。"""
+    used = {
+        str(value).strip().casefold()
+        for value in (used_numbers or [])
+        if str(value).strip()
+    }
+    renamed: list[dict] = []
+    for case in cases or []:
+        old_no = str(case.get("no") or "").strip()
+        base = old_no or "TC-001"
+        candidate = base
+        index = 2
+        while candidate.casefold() in used:
+            candidate = f"{base}-{index}"
+            index += 1
+        used.add(candidate.casefold())
+        if candidate == old_no:
+            continue
+        case["no"] = candidate
+        new_dir = run_dir_for(run_dir_template, candidate)
+        for row in case.get("rows") or []:
+            if not row:
+                continue
+            row[0] = new_dir
+            if len(row) > 2 and row[1] == "folder_prep" and str(row[2] or "").strip() == old_no:
+                row[2] = candidate
+        renamed.append({"from": old_no, "to": candidate})
+    return renamed
+
+
+def batch_size_value(value: Any) -> int:
+    """解析「每批用例数」；0 表示不拆分。"""
+    return _as_int(value, "每批用例数", 0, 0, MAX_BATCH_CASES)
+
+
+def split_batch_cases(cases: list[dict], batch_size: int) -> list[list[dict]]:
+    """按每批用例数切分用例；size<=0 或不足一批时保持单批。"""
+    items = list(cases or [])
+    try:
+        size = int(batch_size or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if not items:
+        return []
+    if size <= 0 or len(items) <= size:
+        return [items]
+    return [items[index:index + size] for index in range(0, len(items), size)]
+
+
+def batch_script_paths(
+    path: Any, case_count: int, batch_size: int
+) -> list[str]:
+    """根据用例数和每批大小生成剧本文件路径。"""
+    text = _text(path)
+    if not text:
+        raise ScriptWizardError("剧本文件不能为空")
+    count = max(0, int(case_count or 0))
+    try:
+        size = int(batch_size or 0)
+    except (TypeError, ValueError):
+        size = 0
+    chunks = 1
+    if size > 0 and count > size:
+        chunks = (count + size - 1) // size
+    width = max(2, len(str(chunks)))
+    if "{batch}" in text:
+        return [
+            text.replace("{batch}", f"{index:0{width}d}")
+            for index in range(1, chunks + 1)
+        ]
+    if chunks == 1:
+        return [text]
+    script = Path(text)
+    return [
+        (
+            script.parent
+            / f"{script.stem}-{index:0{width}d}{script.suffix}"
+        ).as_posix()
+        for index in range(1, chunks + 1)
+    ]
+
+
+def build_batch_cases(spec: Any, project=None, library=None) -> list[dict]:
+    """批量建剧入口：一张输入卡生成一个用例。"""
+    return build_batch_cases_from_data(
+        normalize_batch_spec(spec, project, library)
+    )

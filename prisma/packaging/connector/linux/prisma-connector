@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+if [ ! -x "$APP_DIR/electron" ] || [ ! -f "$APP_DIR/resources/app/main.js" ]; then
+  echo "Prisma 连接器安装不完整：$APP_DIR" >&2
+  exit 1
+fi
+
+exec "$APP_DIR/electron" --no-sandbox "$APP_DIR/resources/app" "$@"

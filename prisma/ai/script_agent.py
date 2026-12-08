@@ -32,6 +32,11 @@ from software import get_adapter, software_catalog
 _AI_SCRIPT_LOCK = threading.RLock()
 _SAFE_SUFFIX = ".xlsx"
 _COUNT_RE = re.compile(r"(?:生成|创建|做|建)?\s*(\d{1,2})\s*个?\s*用例")
+_REQUEST_PREFIX_RE = re.compile(
+    r"^(?:请|帮我|麻烦)?\s*"
+    r"(?:新增|创建|生成|做|建)(?:一个|一组)?(?:测试)?用例\s*[:：]?\s*"
+)
+_VALUE_ACTION = r"(?:依次|分别)?(?:改为|设置为|设为|为)"
 _PREFIX_RE = re.compile(
     r"(?:用例)?前缀\s*[:：=为是]?\s*([A-Za-z][A-Za-z0-9_-]{0,19})"
 )
@@ -57,15 +62,16 @@ _CHECK_RE = re.compile(
 _VARIABLE_PREFIX_RE = re.compile(
     r"^(?:变量|字段|定位)\s*[:：]?\s*(?P<target>\S+?)\s*"
     r"(?:的)?(?:新值|值)?\s*"
-    r"(?:依次为|分别为|改为|设置为|设为|为)\s*(?P<values>.+)$"
+    rf"{_VALUE_ACTION}\s*(?P<values>.+)$"
 )
 _VARIABLE_ACTION_RE = re.compile(
-    r"^(?:把|将)\s*(?P<target>\S+?)\s*(?:分别)?"
-    r"(?:改为|设置为|设为)\s*(?P<values>.+)$"
+    rf"^(?:把|将)\s*(?P<target>\S+?)\s*"
+    r"(?:的)?(?:新值|值)?\s*"
+    rf"{_VALUE_ACTION}\s*(?P<values>.+)$"
 )
 _VARIABLE_BARE_RE = re.compile(
     r"^(?P<target>\S+?)\s*(?:的)?(?:新值|值)?\s*"
-    r"(?:依次为|分别为|改为|设置为|设为)\s*(?P<values>.+)$"
+    rf"{_VALUE_ACTION}\s*(?P<values>.+)$"
 )
 
 
@@ -176,16 +182,19 @@ def _positive_int(value: Any, label: str, default: int, maximum: int) -> int:
     return number
 
 
-def _split_values(value: Any, count: int) -> tuple[str, ...]:
+def _value_items(value: Any) -> list[str]:
     if isinstance(value, (list, tuple)):
-        values = [_text(item) for item in value]
-    else:
-        raw = _text(value)
-        values = [
-            item.strip()
-            for item in re.split(r"\s*[、,，]\s*|\s+", raw)
-            if item.strip()
-        ]
+        return [_text(item) for item in value]
+    raw = _text(value)
+    return [
+        item.strip()
+        for item in re.split(r"\s*[、,，]\s*|\s+", raw)
+        if item.strip()
+    ]
+
+
+def _split_values(value: Any, count: int) -> tuple[str, ...]:
+    values = _value_items(value)
     if len(values) != count:
         raise ScriptAgentError(
             f"变量或检查项必须提供 {count} 个按用例对应的值，实际为 {len(values)} 个",
@@ -197,6 +206,102 @@ def _split_values(value: Any, count: int) -> tuple[str, ...]:
             "变量或检查值不能为空", code="invalid_values"
         )
     return tuple(values)
+
+
+def _explicit_instruction_count(
+    instruction: str,
+    maximum: int,
+) -> int | None:
+    match = _COUNT_RE.search(instruction)
+    if not match:
+        return None
+    number = int(match.group(1))
+    if number < 1 or number > maximum:
+        raise ScriptAgentError(
+            f"用例数量必须在 1 ~ {maximum} 之间: {number}",
+            code="invalid_spec",
+        )
+    return number
+
+
+def _count_from_value_lists(raw: dict, maximum: int) -> int | None:
+    lengths: list[tuple[str, int, int]] = []
+    for section in ("variables", "checks"):
+        items = raw.get(section)
+        if not isinstance(items, list):
+            continue
+        for index, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                continue
+            values = _value_items(item.get("values"))
+            if values:
+                lengths.append((section, index, len(values)))
+    if not lengths:
+        return None
+    distinct = {length for _, _, length in lengths}
+    if len(distinct) > 1:
+        summary = "、".join(
+            f"{section}[{index}]={length}"
+            for section, index, length in lengths
+        )
+        raise ScriptAgentError(
+            "变量和检查项的按用例值数量不一致，无法推导用例数量: "
+            f"{summary}；请明确用例数量或补齐所有值列表",
+            code="invalid_values",
+            details={
+                "value_lengths": [
+                    {
+                        "section": section,
+                        "index": index,
+                        "count": length,
+                    }
+                    for section, index, length in lengths
+                ]
+            },
+        )
+    count = distinct.pop()
+    if count < 1 or count > maximum:
+        raise ScriptAgentError(
+            f"根据值列表推导的用例数量必须在 1 ~ {maximum} 之间: {count}",
+            code="invalid_spec",
+        )
+    return count
+
+
+def _resolve_case_count(
+    raw: dict,
+    *,
+    instruction: str,
+    default: int,
+    maximum: int,
+    infer_from_values: bool,
+) -> int:
+    if not infer_from_values:
+        return _positive_int(raw.get("count"), "用例数量", default, maximum)
+
+    explicit = _explicit_instruction_count(instruction, maximum)
+    if explicit is not None:
+        return explicit
+
+    raw_count = _text(raw.get("count"))
+    if raw_count:
+        try:
+            number = int(float(raw_count))
+        except (TypeError, ValueError):
+            number = None
+        if number is not None:
+            if number > maximum:
+                raise ScriptAgentError(
+                    f"用例数量必须在 1 ~ {maximum} 之间: {number}",
+                    code="invalid_spec",
+                )
+            if number >= 1:
+                return number
+
+    inferred = _count_from_value_lists(raw, maximum)
+    if inferred is not None:
+        return inferred
+    return _positive_int(raw.get("count"), "用例数量", default, maximum)
 
 
 class ScriptGenerationAgent:
@@ -491,11 +596,12 @@ class ScriptGenerationAgent:
             raise ScriptAgentError(
                 "剧本意图必须是对象", code="invalid_plan"
             )
-        count = _positive_int(
-            raw.get("count"),
-            "用例数量",
-            int(defaults.get("count") or 3),
-            MAX_CASES,
+        count = _resolve_case_count(
+            raw,
+            instruction=instruction,
+            default=int(defaults.get("count") or 3),
+            maximum=MAX_CASES,
+            infer_from_values=source in {"openai_compatible", "rule_based"},
         )
         start = _positive_int(
             raw.get("start"),
@@ -674,7 +780,7 @@ class ScriptGenerationAgent:
             r"[；;\n。]+|(?<=个用例)[，,](?=\s*(?:变量|把|将|检查|校验))",
             instruction,
         ):
-            clause = raw_clause.strip(" \t，,")
+            clause = _REQUEST_PREFIX_RE.sub("", raw_clause.strip(" \t，,"))
             if not clause:
                 continue
             check_match = _CHECK_RE.match(clause)
@@ -715,7 +821,7 @@ class ScriptGenerationAgent:
                 else "data/ai_generated.xlsx"
             ),
             "prefix": prefix_match.group(1) if prefix_match else "AI",
-            "count": int(count_match.group(1)) if count_match else 3,
+            "count": int(count_match.group(1)) if count_match else None,
             "start": 1,
             "run_dir_template": (
                 run_dir_match.group(1)

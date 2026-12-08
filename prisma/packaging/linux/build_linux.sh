@@ -200,11 +200,14 @@ copy_tree() {
       --exclude='__pycache__' \
       --exclude='*.pyc' \
       --exclude='*.pyo' \
+      --exclude='prisma_users.db*' \
+        --exclude='ai_connections.json' \
       -cf - .
   ) | tar -C "$destination" -xf -
 }
 
 copy_tree "$SOURCE_ROOT/api" "$APP_ROOT/api"
+copy_tree "$SOURCE_ROOT/ai" "$APP_ROOT/ai"
 copy_tree "$SOURCE_ROOT/common" "$APP_ROOT/common"
 copy_tree "$SOURCE_ROOT/gui" "$APP_ROOT/gui"
 copy_tree "$SOURCE_ROOT/keywords" "$APP_ROOT/keywords"
@@ -213,8 +216,10 @@ copy_tree "$SOURCE_ROOT/software" "$APP_ROOT/software"
 copy_tree "$SOURCE_ROOT/config" "$APP_ROOT/config"
 copy_tree "$SOURCE_ROOT/data" "$APP_ROOT/data"
 copy_tree "$SOURCE_ROOT/inputs" "$APP_ROOT/inputs"
+copy_tree "$SOURCE_ROOT/skills" "$APP_ROOT/skills"
 copy_tree "$SOURCE_ROOT/software-library" "$APP_ROOT/software-library"
 copy_tree "$SOURCE_ROOT/tauri-app/ui" "$APP_ROOT/ui"
+copy_tree "$SOURCE_ROOT/docs" "$APP_ROOT/docs"
 
 mkdir -p "$APP_ROOT/projects"
 if [ -d "$SOURCE_ROOT/projects" ]; then
@@ -252,6 +257,22 @@ sed 's/\r$//' "$SOURCE_ROOT/packaging/electron-linux/uninstall.sh" \
 sed 's/\r$//' "$SOURCE_ROOT/packaging/electron-linux/prisma" \
   > "$PACKAGE_ROOT/prisma"
 cp "$SOURCE_ROOT/packaging/LINUX-INSTALL.md" "$PACKAGE_ROOT/LINUX-INSTALL.md"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/install-multiuser-centos7.sh" \
+  > "$PACKAGE_ROOT/install-multiuser-centos7.sh"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/install-multiuser-user-centos7.sh" \
+  > "$PACKAGE_ROOT/install-multiuser-user-centos7.sh"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/uninstall-multiuser-centos7.sh" \
+  > "$PACKAGE_ROOT/uninstall-multiuser-centos7.sh"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/prisma-multiuser.service" \
+  > "$PACKAGE_ROOT/prisma-multiuser.service"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/prisma-multiuser-user.service" \
+  > "$PACKAGE_ROOT/prisma-multiuser-user.service"
+sed 's/\r$//' "$SOURCE_ROOT/packaging/linux/prisma-nginx.conf" \
+  > "$PACKAGE_ROOT/prisma-nginx.conf"
+cp "$SOURCE_ROOT/docs/集中式多用户-CentOS7.9部署.md" \
+  "$PACKAGE_ROOT/MULTIUSER-CENTOS7.md"
+cp "$SOURCE_ROOT/docs/集中式多用户-CentOS7.9-普通用户安装.md" \
+  "$PACKAGE_ROOT/MULTIUSER-CENTOS7-USER.md"
 
 mkdir -p "$APP_ROOT/log" "$APP_ROOT/test_cases" "$APP_ROOT/exports"
 mkdir -p "$PACKAGE_ROOT/python-runtime"
@@ -268,6 +289,9 @@ chmod 755 \
   "$PACKAGE_ROOT/electron" \
   "$PACKAGE_ROOT/prisma" \
   "$PACKAGE_ROOT/install.sh" \
+  "$PACKAGE_ROOT/install-multiuser-centos7.sh" \
+  "$PACKAGE_ROOT/install-multiuser-user-centos7.sh" \
+  "$PACKAGE_ROOT/uninstall-multiuser-centos7.sh" \
   "$PACKAGE_ROOT/uninstall.sh" \
   "$PACKAGE_ROOT/python-runtime/bin/python3" \
   "$PACKAGE_ROOT/python-runtime/bin/python3.8"

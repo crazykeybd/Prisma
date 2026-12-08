@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from ai import byok
 from ai.config import AIConfig
 from ai.input_agent import AIAgentError, InputEditAgent
 from ai.provider import ModelEdit
@@ -259,6 +260,11 @@ class AIApiTests(unittest.TestCase):
         self.patches = [
             patch.object(server, "SOFTWARE_LIBRARY", self.library),
             patch.object(server, "STORE", self.store),
+            patch.object(byok, "CONNECTIONS_PATH", self.base / "ai_connections.json"),
+            patch.object(byok, "_SETTINGS", None),
+            patch.object(byok, "_CONNECTIONS", {}),
+            patch.object(byok, "_KEYS", {}),
+            patch.object(byok, "_ACTIVE_CONNECTION_ID", ""),
         ]
         for active in self.patches:
             active.start()

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "nusolsys-lmr-workflow",
+  "name": "NUSOLSYS-LMR 全流程测试",
+  "version": "1.0.0",
+  "description": "编排输入卡副本、测试剧本、结果表、配置快照、执行、诊断、回滚和审计；不修改源输入卡或项目根配置。",
+  "software_keys": ["nusolsyslmr"],
+  "capabilities": ["plan", "apply", "run", "status", "diagnose", "rollback", "audit"],
+  "enabled": true
+}

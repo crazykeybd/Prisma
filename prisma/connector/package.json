@@ -1,0 +1,15 @@
+{
+  "name": "prisma-connector",
+  "productName": "Prisma 连接器",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One-click SSH tunnel client for the Prisma centralized service",
+  "main": "main.js",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "ssh2": "1.15.0"
+  }
+}

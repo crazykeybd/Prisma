@@ -69,12 +69,19 @@ FunctionEnd
 Section "Prisma" SEC_MAIN
   SetOutPath "$INSTDIR"
 
+  ; Keep the user's saved model connections across upgrades and reinstalls.
+  InitPluginsDir
+  IfFileExists "$INSTDIR\config\ai_connections.json" 0 prisma_connections_backup_done
+  CopyFiles /SILENT "$INSTDIR\config\ai_connections.json" "$PLUGINSDIR\ai_connections.json"
+  prisma_connections_backup_done:
+
   ; Program code and the self-contained Python runtime are always updated.
   SetOverwrite on
   File "${PAYLOAD_DIR}\Prisma.exe"
   File "${PAYLOAD_DIR}\project_store.py"
   File "${PAYLOAD_DIR}\requirements.txt"
   File "${PAYLOAD_DIR}\README.md"
+  File "${PAYLOAD_DIR}\启动Prisma多用户服务.bat"
   File "${PAYLOAD_DIR}\测试用例表格填写规范.md"
   File /r "${PAYLOAD_DIR}\ai"
   File /r "${PAYLOAD_DIR}\api"
@@ -85,11 +92,19 @@ Section "Prisma" SEC_MAIN
   File /r "${PAYLOAD_DIR}\software"
   File /r "${PAYLOAD_DIR}\python-runtime"
   File /r "${PAYLOAD_DIR}\config"
+  File /r "${PAYLOAD_DIR}\ui"
+  File /r "${PAYLOAD_DIR}\docs"
+
+  IfFileExists "$PLUGINSDIR\ai_connections.json" 0 prisma_connections_restore_done
+  CreateDirectory "$INSTDIR\config"
+  CopyFiles /SILENT "$PLUGINSDIR\ai_connections.json" "$INSTDIR\config\ai_connections.json"
+  prisma_connections_restore_done:
 
   ; User-editable resources are installed on first run and preserved on upgrade.
   SetOverwrite off
   File /r "${PAYLOAD_DIR}\data"
   File /r "${PAYLOAD_DIR}\inputs"
+  File /r "${PAYLOAD_DIR}\skills"
   File /r "${PAYLOAD_DIR}\software-library"
   File /nonfatal /r "${PAYLOAD_DIR}\projects"
 
@@ -136,6 +151,11 @@ Section "Prisma" SEC_MAIN
 SectionEnd
 
 Section "Uninstall"
+  ; Stop a running instance (and its bundled backend) so program files are
+  ; not locked while the uninstaller removes them.
+  nsExec::ExecToLog 'taskkill /F /T /IM Prisma.exe'
+  Sleep 900
+
   Delete "$DESKTOP\Prisma 多软件自动化测试平台.lnk"
   Delete "$SMPROGRAMS\Prisma\Prisma 多软件自动化测试平台.lnk"
   Delete "$SMPROGRAMS\Prisma\卸载 Prisma.lnk"
@@ -150,6 +170,7 @@ Section "Uninstall"
   Delete "$INSTDIR\project_store.py"
   Delete "$INSTDIR\requirements.txt"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\启动Prisma多用户服务.bat"
   Delete "$INSTDIR\测试用例表格填写规范.md"
   Delete "$INSTDIR\gui_debug.log"
   Delete "$INSTDIR\Uninstall.exe"
@@ -161,6 +182,9 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\run_prisma"
   RMDir /r "$INSTDIR\software"
   RMDir /r "$INSTDIR\python-runtime"
-  RMDir "$INSTDIR\webview2-data"
+  RMDir /r "$INSTDIR\ui"
+  RMDir /r "$INSTDIR\docs"
+  RMDir /r "$INSTDIR\webview2-data"
+  RMDir /r "$INSTDIR\__pycache__"
   RMDir "$INSTDIR"
 SectionEnd

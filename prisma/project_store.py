@@ -54,6 +54,7 @@ class Project:
     updated_at: str | None = None
     description: str = ""
     legacy: bool = False
+    revision: int = 1
 
     def to_dict(
         self, software_library: SoftwareLibrary | None = None
@@ -87,6 +88,7 @@ class Project:
             "updated_at": self.updated_at,
             "description": self.description,
             "legacy": self.legacy,
+            "revision": int(self.revision or 1),
         }
 
 
@@ -253,6 +255,7 @@ class ProjectStore:
                 or "兼容现有 data、inputs、test_cases 和 log 数据。"
             ),
             legacy=True,
+            revision=int(metadata.get("revision") or 1),
         )
 
     def _metadata_path(self, root: Path) -> Path:
@@ -286,6 +289,7 @@ class ProjectStore:
             created_at=metadata.get("created_at"),
             updated_at=metadata.get("updated_at"),
             description=str(metadata.get("description") or ""),
+            revision=int(metadata.get("revision") or 1),
         )
 
     def _validate_openable_project(self, root: Path) -> Project:
@@ -464,6 +468,7 @@ class ProjectStore:
                 "created_at": now,
                 "updated_at": now,
                 "description": str(description or "").strip(),
+                "revision": 1,
             }
             _write_json(self._metadata_path(root), metadata)
         except Exception:
@@ -556,6 +561,7 @@ class ProjectStore:
             metadata.get("created_at") or _utc_now()
         )
         metadata["updated_at"] = _utc_now()
+        metadata["revision"] = int(metadata.get("revision") or 1) + 1
         try:
             if config_text is not None:
                 temporary = config_path.with_suffix(".yaml.tmp")
@@ -571,6 +577,27 @@ class ProjectStore:
                 metadata_path.write_bytes(metadata_before)
             raise
         return self.get(project.id)
+
+    def bump_revision(self, project_id: str) -> int:
+        """Increment the project revision after a content-changing write."""
+        project = self.get(project_id)
+        if project.legacy:
+            metadata_path = self.workspace_root / "project.json"
+            if not metadata_path.is_file():
+                return int(project.revision or 1)
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return int(project.revision or 1)
+            if not isinstance(metadata, dict):
+                return int(project.revision or 1)
+        else:
+            metadata_path = self._metadata_path(project.root)
+            metadata = self._read_metadata(project.root)
+        metadata["revision"] = int(metadata.get("revision") or 1) + 1
+        metadata["updated_at"] = _utc_now()
+        _write_json(metadata_path, metadata)
+        return int(metadata["revision"])
 
     def open_existing(self, path: str | Path) -> Project:
         """Activate an internal project or import an external project copy."""

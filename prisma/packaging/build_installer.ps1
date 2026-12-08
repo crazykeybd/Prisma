@@ -54,7 +54,8 @@ function Copy-RobocopyTree {
     param(
         [string]$Source,
         [string]$Destination,
-        [string[]]$ExcludedDirectories = @()
+        [string[]]$ExcludedDirectories = @(),
+        [string[]]$ExcludedFiles = @()
     )
     Assert-Path $Source $Source
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
@@ -62,6 +63,10 @@ function Copy-RobocopyTree {
     if ($ExcludedDirectories.Count -gt 0) {
         $arguments += "/XD"
         $arguments += $ExcludedDirectories
+    }
+    if ($ExcludedFiles.Count -gt 0) {
+        $arguments += "/XF"
+        $arguments += $ExcludedFiles
     }
     & robocopy @arguments | Out-Null
     if ($LASTEXITCODE -ge 8) {
@@ -80,6 +85,29 @@ function Reset-StagingDirectory {
     }
     New-Item -ItemType Directory -Force -Path $PayloadDir | Out-Null
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+}
+
+function Remove-PayloadBytecode {
+    $payloadRoot = [System.IO.Path]::GetFullPath($PayloadDir)
+    $prefix = $payloadRoot.TrimEnd(
+        [System.IO.Path]::DirectorySeparatorChar,
+        [System.IO.Path]::AltDirectorySeparatorChar
+    ) + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($file in Get-ChildItem -LiteralPath $payloadRoot -Recurse -File -Filter "*.pyc" -Force) {
+        $resolved = [System.IO.Path]::GetFullPath($file.FullName)
+        if (-not $resolved.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to remove bytecode outside the payload directory: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Force
+    }
+    foreach ($directory in Get-ChildItem -LiteralPath $payloadRoot -Recurse -Directory -Filter "__pycache__" -Force |
+            Sort-Object { $_.FullName.Length } -Descending) {
+        $resolved = [System.IO.Path]::GetFullPath($directory.FullName)
+        if (-not $resolved.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to remove bytecode directory outside the payload directory: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
 }
 
 function Get-ConfiguredVersion {
@@ -190,15 +218,31 @@ function Build-PythonRuntime {
 function Build-Payload {
     Write-Host "Staging Prisma application files..."
     Copy-Item -LiteralPath (Join-Path $TauriRoot "target\release\Prisma.exe") -Destination $PayloadDir -Force
-    foreach ($name in @("ai", "api", "common", "gui", "keywords", "run_prisma", "software", "config", "data", "inputs", "software-library")) {
+    foreach ($name in @("ai", "api", "common", "gui", "keywords", "run_prisma", "software", "config", "data", "inputs", "skills", "software-library")) {
         $source = Join-Path $AppRoot $name
         Assert-Path $source "Application resource"
-        Copy-RobocopyTree -Source $source -Destination (Join-Path $PayloadDir $name) -ExcludedDirectories @("__pycache__")
+        $excludedFiles = if ($name -eq "data") {
+            @("prisma_users.db", "prisma_users.db-wal", "prisma_users.db-shm")
+        } elseif ($name -eq "config") {
+            @("ai_connections.json")
+        } else {
+            @()
+        }
+        Copy-RobocopyTree -Source $source -Destination (Join-Path $PayloadDir $name) -ExcludedDirectories @("__pycache__") -ExcludedFiles $excludedFiles
     }
-    foreach ($file in @("project_store.py", "requirements.txt", "README.md")) {
+    foreach ($file in @("project_store.py", "requirements.txt", "README.md", "启动Prisma多用户服务.bat")) {
         $source = Join-Path $AppRoot $file
         Assert-Path $source "Application file"
         Copy-Item -LiteralPath $source -Destination $PayloadDir -Force
+    }
+    foreach ($name in @("ui", "docs")) {
+        $source = if ($name -eq "ui") {
+            Join-Path $AppRoot "tauri-app\ui"
+        } else {
+            Join-Path $AppRoot "docs"
+        }
+        Assert-Path $source "Application resource"
+        Copy-RobocopyTree -Source $source -Destination (Join-Path $PayloadDir $name) -ExcludedDirectories @("__pycache__")
     }
     foreach ($doc in Get-ChildItem -LiteralPath $AppRoot -File -Filter "*.md" |
             Where-Object { $_.Name -ne "README.md" }) {
@@ -286,6 +330,7 @@ try {
 } finally {
     Pop-Location
 }
+Remove-PayloadBytecode
 
 $outputFile = Join-Path $OutputDir ("Prisma-Setup-{0}-x64.exe" -f $Version)
 Write-Host "Compiling offline installer..."
@@ -305,7 +350,8 @@ Assert-Path $outputFile "Installer"
 $installer = Get-Item -LiteralPath $outputFile
 $hash = Get-FileHash -LiteralPath $outputFile -Algorithm SHA256
 $checksumFile = "$outputFile.sha256"
-Set-Content -LiteralPath $checksumFile -Value ("{0}  {1}" -f $hash.Hash.ToLowerInvariant(), $installer.Name) -Encoding ascii
+$checksumLine = "{0}  {1}`n" -f $hash.Hash.ToLowerInvariant(), $installer.Name
+[System.IO.File]::WriteAllText($checksumFile, $checksumLine, [System.Text.Encoding]::ASCII)
 
 Write-Host ""
 Write-Host "Installer created:"

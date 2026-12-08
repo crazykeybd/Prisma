@@ -201,6 +201,127 @@ class ScriptGenerationAgentTests(unittest.TestCase):
                 )
         self.assertEqual(raised.exception.code, "invalid_model_target")
 
+    def test_model_zero_count_is_derived_from_explicit_values(self) -> None:
+        values = ["0.1", "0.01", "0.001", "0.005"]
+        response = {
+            "software_key": "relap5",
+            "input_card": "CheckSGInput.txt",
+            "count": 0,
+            "variables": [
+                {
+                    "card": "CheckSGInput.txt",
+                    "target": "L2:2@2",
+                    "values": values,
+                }
+            ],
+            "checks": [],
+        }
+        with patch(
+            "ai.script_agent.OpenAICompatibleProvider.plan_script",
+            return_value=response,
+        ):
+            plan = self.model_agent().plan(
+                instruction=(
+                    "新增测试用例：L2:2@2的值依次改为"
+                    "0.1，0.01，0.001，0.005"
+                ),
+                script_path="data/generated.xlsx",
+            )
+
+        self.assertEqual(plan["plan"]["summary"]["case_count"], 4)
+        self.assertEqual(
+            plan["plan"]["intent"]["variables"][0]["values"],
+            values,
+        )
+
+    def test_rule_count_is_derived_from_explicit_values(self) -> None:
+        plan = self.agent.plan(
+            instruction=(
+                "新增测试用例：L2:2@2的值依次改为"
+                "0.1，0.01，0.001，0.005"
+            ),
+            script_path="data/generated.xlsx",
+        )
+
+        self.assertEqual(plan["plan"]["summary"]["case_count"], 4)
+        self.assertEqual(
+            plan["plan"]["intent"]["variables"][0]["values"],
+            ["0.1", "0.01", "0.001", "0.005"],
+        )
+
+    def test_explicit_case_count_conflicting_with_values_is_rejected(self) -> None:
+        with self.assertRaises(ScriptAgentError) as raised:
+            self.agent.plan(
+                instruction=(
+                    "生成2个用例，把 L2:2@2 的值依次改为"
+                    "0.1，0.01，0.001，0.005"
+                ),
+                script_path="data/generated.xlsx",
+            )
+
+        self.assertEqual(raised.exception.code, "invalid_values")
+        self.assertEqual(raised.exception.details["expected"], 2)
+        self.assertEqual(raised.exception.details["actual"], 4)
+
+    def test_inconsistent_value_list_lengths_are_rejected(self) -> None:
+        response = {
+            "software_key": "relap5",
+            "input_card": "CheckSGInput.txt",
+            "variables": [
+                {
+                    "card": "CheckSGInput.txt",
+                    "target": "L2:2@2",
+                    "values": ["1", "2", "3", "4"],
+                }
+            ],
+            "checks": [
+                {
+                    "target": "pressure",
+                    "values": ["1", "2", "3"],
+                    "evidence": "pressure 1 2 3",
+                }
+            ],
+        }
+        with patch(
+            "ai.script_agent.OpenAICompatibleProvider.plan_script",
+            return_value=response,
+        ):
+            with self.assertRaises(ScriptAgentError) as raised:
+                self.model_agent().plan(
+                    instruction="生成测试用例",
+                    script_path="data/generated.xlsx",
+                )
+
+        self.assertEqual(raised.exception.code, "invalid_values")
+        self.assertIn("variables[1]=4", str(raised.exception))
+
+    def test_derived_case_count_above_limit_is_rejected(self) -> None:
+        response = {
+            "software_key": "relap5",
+            "input_card": "CheckSGInput.txt",
+            "count": 0,
+            "variables": [
+                {
+                    "card": "CheckSGInput.txt",
+                    "target": "L2:2@2",
+                    "values": [str(index) for index in range(MAX_CASES + 1)],
+                }
+            ],
+            "checks": [],
+        }
+        with patch(
+            "ai.script_agent.OpenAICompatibleProvider.plan_script",
+            return_value=response,
+        ):
+            with self.assertRaises(ScriptAgentError) as raised:
+                self.model_agent().plan(
+                    instruction="生成测试用例",
+                    script_path="data/generated.xlsx",
+                )
+
+        self.assertEqual(raised.exception.code, "invalid_spec")
+        self.assertIn(str(MAX_CASES + 1), str(raised.exception))
+
     def test_model_cannot_invent_expected_value_without_evidence(self) -> None:
         response = {
             "software_key": "relap5",

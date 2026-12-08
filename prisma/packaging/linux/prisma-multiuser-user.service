@@ -1,0 +1,24 @@
+[Unit]
+Description=Prisma centralized multi-user service (user)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@APP_DIR@/resources/app
+Environment=PYTHONHOME=@APP_DIR@/python-runtime
+Environment=PYTHONPATH=@APP_DIR@/resources/app
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONUTF8=1
+EnvironmentFile=-@CONF_DIR@/prisma.env
+ExecStart=@PYTHON@ -s -m api.server --host @HOST@ --port @PORT@ --multiuser --db @DATA_DIR@/prisma_users.db --admin-user @ADMIN_USER@ --session-hours @SESSION_HOURS@ --cookie-secure @TLS_ARGS@ --allowed-origin @ORIGIN@
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65535
+UMask=0027
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=prisma-user
+
+[Install]
+WantedBy=default.target

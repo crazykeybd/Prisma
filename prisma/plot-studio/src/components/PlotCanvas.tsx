@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import type { RefObject } from 'react'
 import Plotly from 'plotly.js-dist-min'
 import {
@@ -18,6 +18,7 @@ interface PlotCanvasProps {
   datasets: DataSet[]
   derivedSeries: DerivedSeries[]
   settings: ChartSettings
+  exporting?: boolean
 }
 
 export function PlotCanvas({
@@ -25,7 +26,44 @@ export function PlotCanvas({
   datasets,
   derivedSeries,
   settings,
+  exporting = false,
 }: PlotCanvasProps) {
+  const [compactLayout, setCompactLayout] = useState(false)
+  const effectiveCompact = compactLayout && !exporting
+
+  useEffect(() => {
+    const root = plotRef.current
+    if (!root) return
+
+    const updateCompactLayout = () => {
+      const next = root.clientHeight > 0 && root.clientHeight < 320
+      setCompactLayout((current) => (current === next ? current : next))
+    }
+
+    updateCompactLayout()
+    const observer = new ResizeObserver(updateCompactLayout)
+    observer.observe(root)
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [plotRef])
+
+  const compactLegendItems: { name: string; color: string }[] = []
+  for (const dataset of datasets) {
+    if (!dataset.visible) continue
+    for (const columnKey of dataset.yColumns) {
+      compactLegendItems.push({
+        name: `${dataset.name}: ${getColumnLabel(dataset, columnKey)}`,
+        color: getSeriesColor(dataset, columnKey),
+      })
+    }
+  }
+  for (const series of derivedSeries) {
+    if (!series.visible) continue
+    compactLegendItems.push({ name: series.label, color: series.color })
+  }
+
   useEffect(() => {
     const root = plotRef.current
     if (!root) return
@@ -41,10 +79,14 @@ export function PlotCanvas({
         )
         if (points.length === 0) return
         const color = getSeriesColor(dataset, columnKey)
+        const seriesName = `${dataset.name}: ${getColumnLabel(
+          dataset,
+          columnKey,
+        )}`
         traces.push({
           type: 'scatter',
           mode: settings.showMarkers ? 'lines+markers' : 'lines',
-          name: `${dataset.name}: ${getColumnLabel(dataset, columnKey)}`,
+          name: seriesName,
           x: points.map((point) => point.x),
           y: points.map((point) => point.y),
           line: {
@@ -135,7 +177,11 @@ export function PlotCanvas({
         text: settings.title,
         x: 0.04,
         xanchor: 'left',
-        font: { size: 17, color: '#172321', weight: 600 },
+        font: {
+          size: effectiveCompact ? 14 : 17,
+          color: '#172321',
+          weight: 600,
+        },
       },
       paper_bgcolor: 'rgba(0,0,0,0)',
       plot_bgcolor: '#fbfcfa',
@@ -143,32 +189,48 @@ export function PlotCanvas({
         family:
           '"IBM Plex Sans", "Noto Sans SC", "Microsoft YaHei", sans-serif',
         color: '#35413e',
-        size: 12,
+        size: effectiveCompact ? 10 : 12,
       },
-      margin: {
-        l: 72,
-        r: hasVisibleDerived ? 64 : 30,
-        t: settings.title ? (hasVisibleFft ? 142 : 112) : hasVisibleFft ? 70 : 34,
-        b: 62,
-      },
+      margin: effectiveCompact
+        ? {
+            l: 54,
+            r: hasVisibleDerived ? 46 : 16,
+            t: (settings.title ? 36 : 12) + (hasVisibleFft ? 24 : 0),
+            b: 48,
+          }
+        : {
+            l: 72,
+            r: hasVisibleDerived ? 64 : 30,
+            t: settings.title
+              ? hasVisibleFft
+                ? 142
+                : 112
+              : hasVisibleFft
+                ? 70
+                : 34,
+            b: 62,
+          },
       hovermode: 'x unified',
       hoverlabel: {
         bgcolor: '#172321',
         bordercolor: '#172321',
         font: { color: '#f5f7f2', size: 12 },
       },
-      showlegend: settings.showLegend,
+      showlegend: effectiveCompact ? false : settings.showLegend,
       legend: {
         orientation: 'h',
         x: 0.04,
         y: settings.title ? 1 : 1.05,
         xanchor: 'left',
         yanchor: 'bottom',
-        font: { size: 11 },
+        font: { size: effectiveCompact ? 9 : 11 },
         bgcolor: 'rgba(255,255,255,0)',
       },
       xaxis: {
-        title: { text: settings.xLabel, standoff: 16 },
+        title: {
+          text: settings.xLabel,
+          standoff: effectiveCompact ? 8 : 16,
+        },
         type: settings.xScale,
         showgrid: settings.showGrid,
         gridcolor: '#dfe4df',
@@ -178,7 +240,10 @@ export function PlotCanvas({
         automargin: true,
       },
       yaxis: {
-        title: { text: settings.yLabel, standoff: 14 },
+        title: {
+          text: settings.yLabel,
+          standoff: effectiveCompact ? 8 : 14,
+        },
         type: settings.yScale,
         showgrid: settings.showGrid,
         gridcolor: '#dfe4df',
@@ -232,7 +297,7 @@ export function PlotCanvas({
     return () => {
       resizeObserver.disconnect()
     }
-  }, [datasets, derivedSeries, plotRef, settings])
+  }, [datasets, derivedSeries, effectiveCompact, plotRef, settings])
 
   useEffect(
     () => () => {
@@ -242,11 +307,30 @@ export function PlotCanvas({
   )
 
   return (
-    <div
-      ref={plotRef}
-      className="plot-canvas"
-      role="img"
-      aria-label="数据曲线图"
-    />
+    <div className="plot-canvas-stack">
+      <div
+        ref={plotRef}
+        className="plot-canvas"
+        role="img"
+        aria-label="数据曲线图"
+      />
+      {effectiveCompact && settings.showLegend && (
+        <div className="plot-compact-legend" role="list" aria-label="曲线图例">
+          {compactLegendItems.map((item, index) => (
+            <span
+              className="plot-compact-legend-item"
+              role="listitem"
+              key={`${item.name}-${index}`}
+            >
+              <span
+                className="plot-compact-legend-swatch"
+                style={{ backgroundColor: item.color }}
+              />
+              <span>{item.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }

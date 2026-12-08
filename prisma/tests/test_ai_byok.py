@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 
+import ai.byok as byok
 from ai.byok import (
+    AIConfig,
+    apply_runtime_override,
     build_test_config,
     clear_byok,
     get_byok,
@@ -50,6 +57,29 @@ class MockChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        type(self).requests.append({
+            "authorization": self.headers.get("Authorization"),
+            "payload": {},
+            "path": self.path,
+        })
+        if self.path.endswith("/models"):
+            body = json.dumps({
+                "data": [
+                    {"id": "zeta-model"},
+                    {"id": "alpha-model"},
+                    {"id": "alpha-model"},
+                ],
+            }).encode("utf-8")
+            self.send_response(200)
+        else:
+            body = json.dumps({"error": "not found"}).encode("utf-8")
+            self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, fmt, *args):
         pass
 
@@ -59,6 +89,16 @@ class BYOKSettingsTests(unittest.TestCase):
         from api import server
 
         clear_byok()
+        byok._CONNECTIONS = {}
+        byok._KEYS = {}
+        byok._ACTIVE_CONNECTION_ID = ""
+        self.connection_dir = Path(tempfile.mkdtemp(prefix="prisma-ai-connections-"))
+        self.connection_file = self.connection_dir / "ai_connections.json"
+        self.patches = [
+            patch.object(byok, "CONNECTIONS_PATH", self.connection_file),
+        ]
+        for active in self.patches:
+            active.start()
         MockChatHandler.requests = []
         MockChatHandler.response_status = 200
         MockChatHandler.response_text = "OK"
@@ -88,6 +128,9 @@ class BYOKSettingsTests(unittest.TestCase):
             httpd.server_close()
             thread.join(timeout=5)
         clear_byok()
+        for active in reversed(self.patches):
+            active.stop()
+        shutil.rmtree(self.connection_dir, ignore_errors=True)
 
     def request(
         self,
@@ -256,8 +299,26 @@ class BYOKSettingsTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 502, payload)
-        self.assertEqual(payload["code"], "provider_connection_failed")
+        self.assertEqual(payload["code"], "provider_http_error")
+        self.assertEqual(payload["details"]["upstream_status"], 500)
         self.assertNotIn("failure-secret", raw)
+
+    def test_provider_rate_limit_preserves_429_without_secret(self) -> None:
+        MockChatHandler.response_status = 429
+        status, payload, _, raw = self.request(
+            "POST",
+            "/api/ai/settings/test",
+            {
+                "base_url": self.base_url,
+                "model": "limited-model",
+                "api_key": "rate-limit-secret",
+                "timeout_sec": 8,
+            },
+        )
+        self.assertEqual(status, 429, payload)
+        self.assertEqual(payload["code"], "provider_rate_limited")
+        self.assertEqual(payload["details"]["upstream_status"], 429)
+        self.assertNotIn("rate-limit-secret", raw)
 
     def test_public_settings_never_include_key(self) -> None:
         set_byok(
@@ -269,6 +330,185 @@ class BYOKSettingsTests(unittest.TestCase):
         payload = get_byok_public()
         self.assertNotIn("api_key", payload)
         self.assertNotIn("public-secret", json.dumps(payload))
+
+    def test_timeout_accepts_up_to_one_hour_and_rejects_larger(self) -> None:
+        status, saved, _, _ = self.request(
+            "POST",
+            "/api/ai/settings/save",
+            {
+                "base_url": self.base_url,
+                "model": "slow-model",
+                "api_key": "slow-secret",
+                "timeout_sec": 3600,
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(get_byok().timeout_sec, 3600)
+
+        status, rejected, _, _ = self.request(
+            "POST",
+            "/api/ai/settings/save",
+            {
+                "base_url": self.base_url,
+                "model": "slow-model",
+                "api_key": "slow-secret",
+                "timeout_sec": 3601,
+            },
+        )
+        self.assertEqual(status, 400, rejected)
+        self.assertEqual(rejected["code"], "invalid_timeout")
+        self.assertIn("3600", rejected["error"])
+
+    def test_multiple_connections_persist_and_only_one_is_active(self) -> None:
+        first = self.request(
+            "POST",
+            "/api/ai/connections/save",
+            {
+                "connection": {
+                    "name": "主模型",
+                    "base_url": self.base_url,
+                    "model": "first-model",
+                    "api_key": "first-secret",
+                    "timeout_sec": 17,
+                }
+            },
+        )
+        self.assertEqual(first[0], 200, first[1])
+        self.assertNotIn("first-secret", first[3])
+        self.assertEqual(first[1]["active_id"], "主模型")
+
+        second = self.request(
+            "POST",
+            "/api/ai/connections/save",
+            {
+                "connection": {
+                    "name": "备用模型",
+                    "base_url": self.base_url,
+                    "model": "second-model",
+                    "api_key": "second-secret",
+                    "timeout_sec": 18,
+                }
+            },
+        )
+        self.assertEqual(second[0], 200, second[1])
+        self.assertNotIn("second-secret", second[3])
+        self.assertEqual(second[1]["active_id"], "备用模型")
+        self.assertEqual(len(second[1]["connections"]), 2)
+        self.assertEqual(get_byok().model, "second-model")
+
+        switched = self.request(
+            "POST",
+            "/api/ai/connections/activate",
+            {"id": "主模型"},
+        )
+        self.assertEqual(switched[0], 200, switched[1])
+        self.assertEqual(get_byok().model, "first-model")
+        self.assertEqual(get_byok().api_key, "first-secret")
+
+        listed = self.request("GET", "/api/ai/connections")
+        self.assertEqual(listed[0], 200, listed[1])
+        self.assertNotIn("first-secret", listed[3])
+        self.assertNotIn("second-secret", listed[3])
+
+    def test_active_connection_restores_after_restart_without_key(self) -> None:
+        saved = self.request(
+            "POST",
+            "/api/ai/connections/save",
+            {
+                "connection": {
+                    "name": "重启恢复",
+                    "base_url": self.base_url,
+                    "model": "restored-model",
+                    "api_key": "memory-only-secret",
+                    "timeout_sec": 23,
+                }
+            },
+        )
+        self.assertEqual(saved[0], 200, saved[1])
+
+        # Simulate a new backend process: persisted connections remain, while
+        # process-local settings and API keys disappear.
+        byok._SETTINGS = None
+        byok._CONNECTIONS = {}
+        byok._KEYS = {}
+        byok._ACTIVE_CONNECTION_ID = ""
+
+        public = get_byok_public()
+        self.assertTrue(public["configured"])
+        self.assertEqual(public["base_url"], self.base_url)
+        self.assertEqual(public["model"], "restored-model")
+        self.assertEqual(public["timeout_sec"], 23)
+        self.assertFalse(public["api_key_configured"])
+
+        store = byok.connection_store_public()
+        self.assertEqual(store["active_id"], "重启恢复")
+        self.assertEqual(
+            [item["id"] for item in store["connections"] if item["active"]],
+            ["重启恢复"],
+        )
+
+        config = apply_runtime_override(AIConfig(provider="auto"))
+        self.assertTrue(config.model_ready)
+        self.assertEqual(config.model, "restored-model")
+        self.assertEqual(config.api_key, "")
+
+    def test_models_are_fetched_from_openai_compatible_endpoint(self) -> None:
+        status, payload, _, raw = self.request(
+            "POST",
+            "/api/ai/connections/models",
+            {
+                "connection": {
+                    "base_url": self.base_url,
+                    "model": "",
+                    "api_key": "list-secret",
+                    "timeout_sec": 10,
+                }
+            },
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertNotIn("list-secret", raw)
+        self.assertEqual(payload["models"], ["alpha-model", "zeta-model"])
+        self.assertEqual(
+            MockChatHandler.requests[-1]["authorization"],
+            "Bearer list-secret",
+        )
+
+    def test_models_reuse_saved_connection_key_when_model_is_empty(self) -> None:
+        saved = self.request(
+            "POST",
+            "/api/ai/connections/save",
+            {
+                "connection": {
+                    "name": "列表连接",
+                    "base_url": self.base_url,
+                    "model": "saved-model",
+                    "api_key": "saved-list-secret",
+                    "timeout_sec": 10,
+                }
+            },
+        )
+        self.assertEqual(saved[0], 200, saved[1])
+
+        status, payload, _, raw = self.request(
+            "POST",
+            "/api/ai/connections/models",
+            {
+                "connection": {
+                    "id": "列表连接",
+                    "base_url": self.base_url,
+                    "model": "",
+                    "api_key": "",
+                    "timeout_sec": 10,
+                }
+            },
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertNotIn("saved-list-secret", raw)
+        self.assertEqual(payload["models"], ["alpha-model", "zeta-model"])
+        self.assertEqual(
+            MockChatHandler.requests[-1]["authorization"],
+            "Bearer saved-list-secret",
+        )
 
 
 if __name__ == "__main__":

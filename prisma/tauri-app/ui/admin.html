@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户与项目权限 · Prisma</title>
+<style>
+  :root {
+    --ink: #16202b;
+    --muted: #64748b;
+    --line: #dbe3ec;
+    --brand: #146c94;
+    --brand-dark: #0d4e6d;
+    --danger: #b42318;
+    --ok: #087443;
+    --bg: #f4f7fa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px;
+  }
+  a { color: var(--brand); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 26px;
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+  }
+  .top .brand { font-weight: 800; letter-spacing: .04em; }
+  .top .spacer { flex: 1; }
+  .top .who { color: var(--muted); font-size: 13px; }
+  .wrap { max-width: 1180px; margin: 24px auto; padding: 0 22px 48px; }
+  .panel {
+    margin-bottom: 22px;
+    padding: 22px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  h2 { margin: 0 0 6px; font-size: 18px; }
+  .hint { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px 8px; border-bottom: 1px solid #edf1f6; text-align: left; vertical-align: middle; }
+  th { color: var(--muted); font-size: 12px; font-weight: 700; }
+  tr:last-child td { border-bottom: 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #eef5f8;
+    color: var(--brand-dark);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .pill.ok { background: #e8f6ef; color: var(--ok); }
+  .pill.off { background: #f1f5f9; color: var(--muted); }
+  input, select, button {
+    height: 34px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font: inherit;
+    background: #fff;
+    color: var(--ink);
+  }
+  input, select { padding: 0 10px; }
+  button { padding: 0 12px; cursor: pointer; background: #fbfcfe; }
+  button:hover { border-color: var(--brand); color: var(--brand); }
+  button.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
+  button.primary:hover { background: var(--brand-dark); }
+  button.danger { color: var(--danger); }
+  button.danger:hover { border-color: var(--danger); }
+  .grid { display: grid; grid-template-columns: 1.2fr .6fr .8fr 1fr auto; gap: 10px; align-items: end; }
+  .grid label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+  .grid input, .grid select { width: 100%; }
+  .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .project { padding: 16px 0; border-top: 1px solid #edf1f6; }
+  .project:first-of-type { border-top: 0; }
+  .project-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .project-head strong { font-size: 15px; }
+  .members { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .member {
+    display: inline-flex;
+    gap: 7px;
+    align-items: center;
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fbfcfe;
+    font-size: 13px;
+  }
+  .member select { height: 28px; border: 0; background: transparent; padding: 0 4px; }
+  .member button { height: 26px; border: 0; background: transparent; color: var(--danger); padding: 0 3px; }
+  .add-member { display: flex; gap: 6px; align-items: center; }
+  .add-member input { width: 150px; }
+  .empty { padding: 16px; color: var(--muted); text-align: center; }
+  .flash {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    max-width: 420px;
+    padding: 12px 16px;
+    border-radius: 9px;
+    background: #16202b;
+    color: #fff;
+    font-size: 13px;
+    line-height: 1.5;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: .2s;
+    pointer-events: none;
+  }
+  .flash.show { opacity: 1; transform: none; }
+  .flash.error { background: #8f1d14; }
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: 1fr 1fr; }
+    .grid button { grid-column: 1 / -1; }
+    .top { padding: 12px 16px; }
+    .wrap { padding: 0 12px 40px; }
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <span class="brand">PRISMA 管理</span>
+  <span class="who" id="who">读取中...</span>
+  <span class="spacer"></span>
+  <a href="/">返回工作台</a>
+  <a href="/logout" id="logout">退出登录</a>
+</div>
+<main class="wrap">
+  <section class="panel">
+    <h2>用户账号</h2>
+    <p class="hint">普通用户可创建项目并成为项目所有者；管理员可查看全部项目并管理所有账号。</p>
+    <form class="grid" id="createUserForm">
+      <div><label>用户名</label><input id="newUsername" maxlength="32" autocomplete="off" required></div>
+      <div><label>显示名</label><input id="newDisplayName" maxlength="60" autocomplete="off"></div>
+      <div><label>初始密码</label><input id="newPassword" type="password" minlength="8" autocomplete="new-password" required></div>
+      <div><label>角色</label>
+        <select id="newRole"><option value="user">普通用户</option><option value="admin">管理员</option></select>
+      </div>
+      <button class="primary" type="submit">创建账号</button>
+    </form>
+    <table style="margin-top:18px">
+      <thead><tr><th>用户</th><th>角色</th><th>状态</th><th>创建时间</th><th style="width:330px">操作</th></tr></thead>
+      <tbody id="userRows"><tr><td colspan="5" class="empty">读取中...</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>项目共享</h2>
+    <p class="hint">所有者可修改项目、删除项目；编辑者可改剧本/输入卡并运行测试；只读成员只能查看文件和结果。</p>
+    <div id="projectList"><div class="empty">读取中...</div></div>
+  </section>
+</main>
+<div class="flash" id="flash"></div>
+<script>
+let me = null;
+let users = [];
+let projects = [];
+const roleNames = { owner: "所有者", editor: "编辑者", viewer: "只读" };
+const projectRoles = ["owner", "editor", "viewer"];
+
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+function flash(message, isError) {
+  const box = document.getElementById("flash");
+  box.textContent = message;
+  box.className = "flash show" + (isError ? " error" : "");
+  clearTimeout(flash.timer);
+  flash.timer = setTimeout(() => { box.className = "flash"; }, 3600);
+}
+async function api(path, options) {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options && options.headers) },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) { location.replace("/login?next=/admin"); throw new Error("请重新登录"); }
+  if (!response.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+function fmtDate(value) {
+  if (!value) return "-";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function renderUsers() {
+  const host = document.getElementById("userRows");
+  if (!users.length) { host.innerHTML = '<tr><td colspan="5" class="empty">还没有用户</td></tr>'; return; }
+  host.innerHTML = users.map(user => `<tr>
+    <td><strong>${esc(user.display_name || user.username)}</strong><div class="muted">${esc(user.username)} · #${user.id}</div></td>
+    <td><span class="pill ${user.role === "admin" ? "ok" : ""}">${user.role === "admin" ? "管理员" : "普通用户"}</span></td>
+    <td><span class="pill ${user.active ? "ok" : "off"}">${user.active ? "启用" : "停用"}</span></td>
+    <td class="muted">${esc(fmtDate(user.created_at))}</td>
+    <td><div class="row-actions">
+      <button data-act="password" data-id="${user.id}">重置密码</button>
+      <button data-act="role" data-id="${user.id}">${user.role === "admin" ? "设为普通" : "设为管理员"}</button>
+      <button data-act="active" data-id="${user.id}">${user.active ? "停用" : "启用"}</button>
+      <button class="danger" data-act="delete" data-id="${user.id}">删除</button>
+    </div></td>
+  </tr>`).join("");
+}
+
+async function loadUsers() {
+  const data = await api("/api/admin/users");
+  users = data.users || [];
+  renderUsers();
+}
+
+async function loadProjects() {
+  const data = await api("/api/projects");
+  projects = (data.projects || []).filter(project => !project.legacy);
+  const host = document.getElementById("projectList");
+  if (!projects.length) { host.innerHTML = '<div class="empty">还没有项目</div>'; return; }
+  host.innerHTML = projects.map(project => `<div class="project" data-project="${esc(project.id)}">
+    <div class="project-head">
+      <strong>${esc(project.name)}</strong>
+      <span class="muted">${esc(project.software_name || "")}</span>
+      <span class="muted">${esc(project.absolute_path || project.path || "")}</span>
+    </div>
+    <div class="members" id="members-${esc(project.id)}"><span class="muted">读取成员...</span></div>
+    <div class="members add-member" style="margin-top:8px">
+      <input id="member-name-${esc(project.id)}" placeholder="用户名" maxlength="32">
+      <select id="member-role-${esc(project.id)}">
+        ${projectRoles.map(role => `<option value="${role}">${roleNames[role]}</option>`).join("")}
+      </select>
+      <button class="primary" data-add-member="${esc(project.id)}">添加成员</button>
+    </div>
+  </div>`).join("");
+  await Promise.all(projects.map(project => loadMembers(project.id)));
+}
+
+async function loadMembers(projectId) {
+  const host = document.getElementById("members-" + projectId);
+  if (!host) return;
+  try {
+    const data = await api("/api/projects/members?project_id=" + encodeURIComponent(projectId));
+    const members = data.members || [];
+    host.innerHTML = members.map(member => `<span class="member">
+      <strong>${esc(member.display_name || member.username)}</strong>
+      <span class="muted">${esc(member.username)}</span>
+      <select data-member-role="${esc(projectId)}" data-user-id="${member.user_id}">
+        ${projectRoles.map(role => `<option value="${role}" ${role === member.role ? "selected" : ""}>${roleNames[role]}</option>`).join("")}
+      </select>
+      <button data-remove-member="${esc(projectId)}" data-user-id="${member.user_id}" title="移除成员">×</button>
+    </span>`).join("") || '<span class="muted">暂无成员</span>';
+  } catch (error) {
+    host.innerHTML = `<span class="muted">${esc(error.message)}</span>`;
+  }
+}
+
+document.getElementById("createUserForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/admin/users/create", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("newUsername").value.trim(),
+        display_name: document.getElementById("newDisplayName").value.trim(),
+        password: document.getElementById("newPassword").value,
+        role: document.getElementById("newRole").value,
+      }),
+    });
+    event.target.reset();
+    flash("账号已创建");
+    await loadUsers();
+  } catch (error) { flash(error.message, true); }
+});
+
+document.getElementById("userRows").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-act]");
+  if (!button) return;
+  const user = users.find(item => item.id === Number(button.dataset.id));
+  if (!user) return;
+  try {
+    if (button.dataset.act === "password") {
+      const password = prompt(`为 ${user.username} 设置新密码（至少 8 位）`);
+      if (!password) return;
+      await api("/api/admin/users/update", {
+        method: "POST",
+        body: JSON.stringify({ user_id: user.id, password }),
+      });
+      flash("密码已更新，该用户需要重新登录");
+    } else if (button.dataset.act === "role") {
+      await api("/api/admin/users/update", {
+        method: "POST",
+        body: JSON.stringify({ user_id: user.id, role: user.role === "admin" ? "user" : "admin" }),
+      });
+      flash("角色已更新");
+    } else if (button.dataset.act === "active") {
+      await api("/api/admin/users/update", {
+        method: "POST",
+        body: JSON.stringify({ user_id: user.id, active: !user.active }),
+      });
+      flash(user.active ? "账号已停用" : "账号已启用");
+    } else if (button.dataset.act === "delete") {
+      if (!confirm(`确定删除账号 ${user.username}？该账号的项目成员和会话记录会一并移除。`)) return;
+      await api("/api/admin/users/delete", {
+        method: "POST",
+        body: JSON.stringify({ user_id: user.id }),
+      });
+      flash("账号已删除");
+    }
+    await loadUsers();
+    await loadProjects();
+  } catch (error) { flash(error.message, true); }
+});
+
+document.getElementById("projectList").addEventListener("click", async (event) => {
+  const addButton = event.target.closest("button[data-add-member]");
+  if (addButton) {
+    const projectId = addButton.dataset.addMember;
+    const username = document.getElementById("member-name-" + projectId).value.trim();
+    const role = document.getElementById("member-role-" + projectId).value;
+    if (!username) { flash("请输入用户名", true); return; }
+    try {
+      await api("/api/projects/members/add", {
+        method: "POST",
+        body: JSON.stringify({ project_id: projectId, username, role }),
+      });
+      document.getElementById("member-name-" + projectId).value = "";
+      flash("成员已添加");
+      await loadMembers(projectId);
+    } catch (error) { flash(error.message, true); }
+    return;
+  }
+  const removeButton = event.target.closest("button[data-remove-member]");
+  if (removeButton) {
+    const projectId = removeButton.dataset.removeMember;
+    const userId = Number(removeButton.dataset.userId);
+    if (!confirm("确定移除该成员的项目权限？")) return;
+    try {
+      await api("/api/projects/members/remove", {
+        method: "POST",
+        body: JSON.stringify({ project_id: projectId, user_id: userId }),
+      });
+      flash("成员已移除");
+      await loadMembers(projectId);
+    } catch (error) { flash(error.message, true); }
+  }
+});
+
+document.getElementById("projectList").addEventListener("change", async (event) => {
+  const select = event.target.closest("select[data-member-role]");
+  if (!select) return;
+  try {
+    await api("/api/projects/members/add", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: select.dataset.memberRole,
+        user_id: Number(select.dataset.userId),
+        role: select.value,
+      }),
+    });
+    flash("成员角色已更新");
+    await loadMembers(select.dataset.memberRole);
+  } catch (error) {
+    flash(error.message, true);
+    await loadMembers(select.dataset.memberRole);
+  }
+});
+
+document.getElementById("logout").addEventListener("click", async (event) => {
+  event.preventDefault();
+  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  location.replace("/login");
+});
+
+(async () => {
+  try {
+    const data = await api("/api/auth/me");
+    me = data.user;
+    if (!me || me.role !== "admin") { location.replace("/"); return; }
+    document.getElementById("who").textContent = `${me.display_name || me.username} · 管理员`;
+    await Promise.all([loadUsers(), loadProjects()]);
+  } catch (error) {
+    flash(error.message, true);
+  }
+})();
+</script>
+</body>
+</html>

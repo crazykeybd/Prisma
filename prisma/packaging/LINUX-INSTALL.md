@@ -216,6 +216,9 @@ resources/app/data
 resources/app/inputs
 resources/app/software-library
 resources/app/projects
+resources/app/test_cases
+resources/app/exports
+resources/app/skills
 resources/app/log
 resources/app/config
 ```

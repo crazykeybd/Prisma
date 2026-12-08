@@ -3,18 +3,44 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ai.config import AIConfig
+from ai.model_ledger import estimate_tokens, normalize_usage, record_model_call
+from ai.text_safety import clean_model_content, extract_json_object
 
 
 class ProviderError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "provider_request_failed",
+        status_code: int = 502,
+        details: dict[str, Any] | None = None,
+    ):
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.details = details or {}
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = {
+            "ok": False,
+            "error": str(self),
+            "code": self.code,
+        }
+        if self.details:
+            payload["details"] = self.details
+        return payload
 
 
 class InstructionError(ValueError):
@@ -135,26 +161,57 @@ def parse_edit_requests(instruction: str) -> list[EditRequest]:
 
 
 def _extract_json_object(content: str) -> dict:
-    text = str(content or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        raise ProviderError("模型未返回 JSON 修改计划")
     try:
-        payload = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as exc:
-        raise ProviderError(f"模型返回的 JSON 无法解析: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise ProviderError("模型返回的修改计划必须是 JSON 对象")
-    return payload
+        return extract_json_object(content)
+    except ValueError as exc:
+        raise ProviderError(
+            str(exc),
+            code="invalid_model_json",
+        ) from exc
+
+
+def _serialized_chars(value: Any) -> int:
+    try:
+        text = json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError):
+        text = str(value)
+    return len(text)
+
+
+def _default_ledger_path(config: AIConfig) -> Path | None:
+    explicit = str(os.environ.get("PRISMA_AI_LEDGER_PATH") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    raw = str(config.config_path or "").strip()
+    if not raw:
+        return None
+    config_path = Path(raw).expanduser().resolve()
+    root = (
+        config_path.parent.parent
+        if config_path.parent.name.lower() == "config"
+        else config_path.parent
+    )
+    return root / ".prisma" / "ai" / "model_calls.jsonl"
 
 
 class OpenAICompatibleProvider:
-    def __init__(self, config: AIConfig):
+    def __init__(
+        self,
+        config: AIConfig,
+        *,
+        ledger_path: str | Path | None = None,
+    ):
         self.config = config
+        self.ledger_path = (
+            Path(ledger_path).expanduser()
+            if ledger_path is not None
+            else _default_ledger_path(config)
+        )
 
     @property
     def endpoint(self) -> str:
@@ -163,26 +220,97 @@ class OpenAICompatibleProvider:
             return base
         return base + "/chat/completions"
 
-    def _chat_content(
+    def chat(
         self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
         *,
-        system_prompt: str,
-        user_payload: dict[str, Any],
         max_tokens: int | None = None,
-    ) -> str:
-        payload = {
+        scenario: str = "unknown",
+        session_id: str = "",
+        turn_id: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Call an OpenAI-compatible chat endpoint with optional tools."""
+        if not isinstance(messages, list) or not messages:
+            raise ProviderError(
+                "模型消息不能为空",
+                code="invalid_model_messages",
+                status_code=400,
+            )
+        started = time.monotonic()
+        input_chars = _serialized_chars({
+            "messages": messages,
+            "tools": tools or [],
+        })
+        input_token_estimate = estimate_tokens(json.dumps(
+            {"messages": messages, "tools": tools or []},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        ))
+
+        def record_call(
+            *,
+            ok: bool,
+            result: dict[str, Any] | None = None,
+            error_code: str = "",
+        ) -> None:
+            result = result or {}
+            content = str(result.get("content") or "")
+            tool_calls = result.get("tool_calls") or []
+            output_payload = {
+                "content": content,
+                "tool_calls": tool_calls,
+            }
+            output_chars = _serialized_chars(output_payload)
+            usage = normalize_usage(result.get("usage"))
+            token_source = "provider" if usage else "estimated"
+            if not usage:
+                usage = {
+                    "input_tokens": input_token_estimate,
+                    "output_tokens": (
+                        estimate_tokens(json.dumps(
+                            output_payload,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            default=str,
+                        ))
+                        if ok
+                        else 0
+                    ),
+                }
+                usage["total_tokens"] = (
+                    usage["input_tokens"] + usage["output_tokens"]
+                )
+            record_model_call(self.ledger_path, {
+                "scenario": scenario,
+                "provider": self.config.active_provider,
+                "model": self.config.model,
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "input_chars": input_chars,
+                "output_chars": output_chars,
+                "input_tokens": usage.get("input_tokens", 0),
+                "output_tokens": usage.get("output_tokens", 0),
+                "total_tokens": usage.get("total_tokens", 0),
+                "token_source": token_source,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+                "ok": ok,
+                "error_code": "" if ok else error_code,
+                "tool_call_count": (
+                    len(tool_calls) if isinstance(tool_calls, list) else 0
+                ),
+            })
+
+        payload: dict[str, Any] = {
             "model": self.config.model,
             "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        user_payload, ensure_ascii=False, separators=(",", ":")
-                    ),
-                },
-            ],
+            "messages": messages,
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -202,19 +330,157 @@ class OpenAICompatibleProvider:
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
             finally:
                 exc.close()
-            raise ProviderError(
-                f"模型接口返回 HTTP {exc.code}: {detail or exc.reason}"
-            ) from exc
+            code = (
+                "provider_auth_failed"
+                if exc.code in {401, 403}
+                else "provider_rate_limited"
+                if exc.code == 429
+                else "provider_http_error"
+            )
+            error = ProviderError(
+                f"模型接口返回 HTTP {exc.code}: {detail or exc.reason}",
+                code=code,
+                status_code=(
+                    exc.code if exc.code in {401, 403, 429} else 502
+                ),
+                details={"upstream_status": exc.code},
+            )
+            record_call(ok=False, error_code=error.code)
+            raise error from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ProviderError(f"无法连接模型接口: {exc}") from exc
+            timeout_failure = isinstance(exc, TimeoutError) or isinstance(
+                getattr(exc, "reason", None),
+                TimeoutError,
+            )
+            error = ProviderError(
+                f"无法连接模型接口: {exc}",
+                code=(
+                    "provider_timeout"
+                    if timeout_failure
+                    else "provider_connection_failed"
+                ),
+                status_code=504 if timeout_failure else 502,
+            )
+            record_call(ok=False, error_code=error.code)
+            raise error from exc
 
         try:
-            payload = json.loads(raw)
-            content = payload["choices"][0]["message"]["content"]
+            response_payload = json.loads(raw)
+            choice = response_payload["choices"][0]
+            message = choice["message"]
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
-            raise ProviderError("模型接口响应格式不符合 OpenAI Chat 兼容格式") from exc
+            error = ProviderError(
+                "模型接口响应格式不符合 OpenAI Chat 兼容格式",
+                code="provider_response_invalid",
+            )
+            record_call(ok=False, error_code=error.code)
+            raise error from exc
+        if not isinstance(message, dict):
+            error = ProviderError(
+                "模型返回的消息格式无效",
+                code="provider_response_invalid",
+            )
+            record_call(ok=False, error_code=error.code)
+            raise error
+
+        content = message.get("content") or ""
+        if isinstance(content, list):
+            content = "".join(
+                str(item.get("text") or "")
+                for item in content
+                if isinstance(item, dict)
+            )
         if not isinstance(content, str):
-            raise ProviderError("模型返回内容不是文本")
+            error = ProviderError(
+                "模型返回内容不是文本",
+                code="provider_response_invalid",
+            )
+            record_call(ok=False, error_code=error.code)
+            raise error
+        content = clean_model_content(content)
+
+        tool_calls: list[dict[str, Any]] = []
+        raw_calls = message.get("tool_calls") or []
+        if not isinstance(raw_calls, list):
+            raw_calls = []
+        for raw_call in raw_calls:
+            if not isinstance(raw_call, dict):
+                continue
+            function = raw_call.get("function")
+            if not isinstance(function, dict):
+                continue
+            name = str(function.get("name") or "").strip()
+            if not name:
+                continue
+            raw_arguments = function.get("arguments")
+            arguments: dict[str, Any] = {}
+            arguments_error = ""
+            if isinstance(raw_arguments, dict):
+                arguments = raw_arguments
+            elif isinstance(raw_arguments, str) and raw_arguments.strip():
+                try:
+                    parsed_arguments = json.loads(raw_arguments)
+                except json.JSONDecodeError as exc:
+                    arguments_error = f"工具参数不是有效 JSON: {exc}"
+                else:
+                    if isinstance(parsed_arguments, dict):
+                        arguments = parsed_arguments
+                    else:
+                        arguments_error = "工具参数必须是 JSON 对象"
+            elif raw_arguments not in (None, ""):
+                arguments_error = "工具参数必须是 JSON 对象"
+            tool_calls.append({
+                "id": str(raw_call.get("id") or f"call-{uuid4().hex[:12]}"),
+                "name": name,
+                "arguments": arguments,
+                "arguments_json": (
+                    raw_arguments
+                    if isinstance(raw_arguments, str)
+                    else json.dumps(arguments, ensure_ascii=False)
+                ),
+                "arguments_error": arguments_error,
+            })
+
+        result = {
+            "content": content,
+            "tool_calls": tool_calls,
+            "finish_reason": str(choice.get("finish_reason") or ""),
+            "usage": normalize_usage(response_payload.get("usage")),
+        }
+        record_call(ok=True, result=result)
+        return result
+
+    def _chat_content(
+        self,
+        *,
+        system_prompt: str,
+        user_payload: dict[str, Any],
+        max_tokens: int | None = None,
+        scenario: str = "unknown",
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> str:
+        result = self.chat(
+            [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        user_payload, ensure_ascii=False, separators=(",", ":")
+                    ),
+                },
+            ],
+            max_tokens=max_tokens,
+            scenario=scenario,
+            session_id=session_id,
+            turn_id=turn_id,
+        )
+        content = str(result.get("content") or "")
+        if not content and result.get("tool_calls"):
+            raise ProviderError(
+                "模型意外返回了工具调用，但当前请求未提供工具",
+                code="unexpected_tool_call",
+            )
         return content
 
     def _chat_json(
@@ -222,19 +488,31 @@ class OpenAICompatibleProvider:
         *,
         system_prompt: str,
         user_payload: dict[str, Any],
+        scenario: str = "unknown",
+        session_id: str = "",
+        turn_id: str = "",
     ) -> dict:
         content = self._chat_content(
             system_prompt=system_prompt,
             user_payload=user_payload,
+            scenario=scenario,
+            session_id=session_id,
+            turn_id=turn_id,
         )
         return _extract_json_object(content)
 
-    def test_connection(self) -> dict:
+    def test_connection(
+        self,
+        *,
+        session_id: str = "",
+    ) -> dict:
         started = time.monotonic()
         content = self._chat_content(
             system_prompt="你是模型接口连通性检查器。只回复 OK。",
             user_payload={"task": "connectivity_check"},
             max_tokens=16,
+            scenario="connection_test",
+            session_id=session_id,
         )
         return {
             "ok": True,
@@ -287,6 +565,7 @@ class OpenAICompatibleProvider:
         plan = self._chat_json(
             system_prompt=system_prompt,
             user_payload=user_payload,
+            scenario="input_plan",
         )
         raw_edits = plan.get("edits")
         if not isinstance(raw_edits, list):
@@ -342,6 +621,7 @@ class OpenAICompatibleProvider:
             '"evidence":"从用户原文连续摘录的、同时包含关键字和期望值的原句"}。'
             "不得推断或伪造期望值；没有明确期望值时 checks 必须为空。"
             "script_path 必须是项目内 .xlsx 相对路径，count 最多 60。"
+            "count 必须等于 variables 和 checks 中每个 values 数组的长度，不得填 0。"
             "不要输出 Markdown，不要解释。"
         )
         user_payload = {
@@ -363,4 +643,5 @@ class OpenAICompatibleProvider:
         return self._chat_json(
             system_prompt=system_prompt,
             user_payload=user_payload,
+            scenario="script_plan",
         )

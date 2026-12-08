@@ -25,6 +25,7 @@ from common.relap_input_parser import (
     _changed_preview,
     _decode_bytes,
     _encoded_bytes,
+    _find_comment,
     _is_number,
     _newline_style,
     _physical_line_bounds,
@@ -316,6 +317,59 @@ def _numeric_row_token_info(
     return []
 
 
+def _mixed_row_token_info(
+    raw: str,
+) -> tuple[list[tuple[str, int, int]], int] | None:
+    """Return fields and description offset for a mixed NUSOLSYS record.
+
+    NUSOLSYS ``indta.i`` rows such as
+    ``120   304010000   0.0     bipb    'prim'   0`` continue past the
+    positional description column with numeric, textual, and quoted fields.
+    Only treat a record as mixed when a token crosses that column or the
+    content immediately to its right continues with a number or comment.
+    """
+    if raw.lstrip().startswith("*") or not _NUMERIC_ROW_ID_RE.match(raw):
+        return None
+
+    parameter_text, comment = _find_comment(raw)
+    token_info = _token_spans(parameter_text)
+    if len(token_info) < 2:
+        return None
+
+    record_id, record_start, _ = token_info[0]
+    if (
+        not record_id.isdigit()
+        or not 3 <= len(record_id) <= 8
+        or record_start != len(raw) - len(raw.lstrip())
+    ):
+        return None
+
+    description_column = min(
+        POSITIONAL_TEXT_PROFILE.description_column, len(raw)
+    )
+    right_text = raw[description_column:].lstrip()
+    crosses_description_column = any(
+        start < description_column < end
+        for _, start, end in token_info
+    )
+    continues_with_number = bool(re.match(r"^[+\-.]?\d", right_text))
+    continues_with_comment = right_text.startswith(("*", "$"))
+    if not (
+        crosses_description_column
+        or continues_with_number
+        or continues_with_comment
+    ):
+        return None
+
+    if comment:
+        description_start = raw.find(comment, len(parameter_text))
+        if description_start < 0:
+            description_start = len(parameter_text)
+    else:
+        description_start = len(raw)
+    return token_info, description_start
+
+
 def _parse_positional_text(
     text: str,
     *,
@@ -341,10 +395,15 @@ def _parse_positional_text(
             preview.append(raw)
 
         numeric_token_info = _numeric_row_token_info(raw)
-        record_identifier_index = 0 if numeric_token_info else None
+        mixed_token_info = (
+            None if numeric_token_info else _mixed_row_token_info(raw)
+        )
+        record_identifier_index = 0 if numeric_token_info or mixed_token_info else None
         if numeric_token_info:
             token_info = numeric_token_info
             description_start = numeric_token_info[-1][2]
+        elif mixed_token_info:
+            token_info, description_start = mixed_token_info
         else:
             description_start = min(
                 POSITIONAL_TEXT_PROFILE.description_column, len(raw)
@@ -655,6 +714,28 @@ def _search_parsed(
         spans = entry.get("field_spans") or []
         field_lines = entry.get("field_line_nos") or []
         field_targets = entry.get("field_targets") or []
+        line_field_targets: list[str] = []
+        for index in range(len(fields)):
+            stored_target = (
+                field_targets[index].get("target")
+                if index < len(field_targets)
+                else ""
+            )
+            if stored_target:
+                line_field_targets.append(stored_target)
+            elif input_format == POSITIONAL_TEXT_PROFILE.key:
+                line_field_targets.append(
+                    f"{entry.get('record_id') or 'L' + str(entry['line_no'])}:"
+                    f"{index + 1}@{entry['line_no']}"
+                )
+            else:
+                target_keyword = (
+                    entry.get("target_keyword") or entry.get("keyword") or "-"
+                )
+                line_field_targets.append(
+                    f"{entry.get('card_id')}:{target_keyword}:{index + 1}"
+                    f"@{entry.get('line_no')}"
+                )
         for index in indexes:
             stored_target = (
                 field_targets[index].get("target")
@@ -695,6 +776,10 @@ def _search_parsed(
                 "path": display_path,
                 "field_count": len(fields),
                 "fields": fields,
+                "line_field_count": len(fields),
+                "line_fields": list(fields),
+                "line_field_targets": line_field_targets,
+                "record_identifier_index": record_identifier_index,
             })
             if len(results) >= max_results:
                 return results
